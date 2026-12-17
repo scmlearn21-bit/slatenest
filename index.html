@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="theme-color" content="#f6f5f2">
+  <title>Slatenest</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <canvas id="board"></canvas>
+
+  <!-- top left: brand + current board -->
+  <div id="topLeft" class="float">
+    <button id="boardsBtn" class="brand" title="All boards">
+      <span class="logo">S</span>
+      <span class="brand-text">
+        <span class="brand-name">Slatenest</span>
+        <span id="boardName" class="board-name">Untitled</span>
+      </span>
+    </button>
+  </div>
+
+  <!-- top right -->
+  <div id="topRight" class="float">
+    <button id="boardSettingsBtn" class="icon-btn" title="Board settings">
+      <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/></svg>
+    </button>
+    <button id="settingsBtn" class="icon-btn" title="Account settings">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>
+    </button>
+  </div>
+
+  <!-- main toolbar -->
+  <div id="toolbar" class="float">
+    <div class="group" id="tools">
+      <button class="tool active" data-tool="pen" title="Pen (P)">
+        <svg viewBox="0 0 24 24"><path d="M4 20l4-1L19 8l-3-3L5 16z"/><path d="M14 7l3 3"/></svg>
+      </button>
+      <button class="tool" data-tool="highlighter" title="Highlighter (H)">
+        <svg viewBox="0 0 24 24"><path d="M9 15l-4 4h5l2-2"/><path d="M9 15l8-8 3 3-8 8z"/></svg>
+      </button>
+      <button class="tool" data-tool="eraser" title="Eraser (E)">
+        <svg viewBox="0 0 24 24"><path d="M7 20h12"/><path d="M4 15l9-9 6 6-7 7H8z"/></svg>
+      </button>
+      <button class="tool" data-tool="select" title="Select / move (V)">
+        <svg viewBox="0 0 24 24"><path d="M5 3l14 8-6 2-3 6z"/></svg>
+      </button>
+      <button class="tool" data-tool="text" title="Text (T)">
+        <svg viewBox="0 0 24 24"><path d="M5 6V4h14v2M12 4v16M9 20h6"/></svg>
+      </button>
+      <button class="tool" data-tool="hand" title="Pan (space)">
+        <svg viewBox="0 0 24 24"><path d="M8 13V6a1.5 1.5 0 013 0v5M11 11V4.5a1.5 1.5 0 013 0V11M14 11V6a1.5 1.5 0 013 0v7c0 4-2.5 7-6 7s-5-2-6.5-4.5L3 12a1.5 1.5 0 012.5-1.5L8 13"/></svg>
+      </button>
+    </div>
+    <div class="divider"></div>
+    <div class="group" id="colors"></div>
+    <div class="divider"></div>
+    <div class="group" id="sizes"></div>
+    <div class="divider"></div>
+    <div class="group">
+      <button id="undoBtn" class="icon-btn" title="Undo (Ctrl+Z · two-finger tap)">
+        <svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 010 12h-3"/></svg>
+      </button>
+      <button id="redoBtn" class="icon-btn" title="Redo (Ctrl+Shift+Z)">
+        <svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 000 12h3"/></svg>
+      </button>
+      <button id="calcBtn" class="icon-btn" title="Calculator">
+        <svg viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 7h8M8 12h.01M12 12h.01M16 12h.01M8 16h.01M12 16h.01M16 16h.01"/></svg>
+      </button>
+    </div>
+  </div>
+
+  <!-- zoom -->
+  <div id="zoom" class="float">
+    <button id="zoomOut" class="icon-btn small" title="Zoom out"><svg viewBox="0 0 24 24"><path d="M6 12h12"/></svg></button>
+    <button id="zoomLabel" class="zoom-label" title="Reset to 100%">100%</button>
+    <button id="zoomIn" class="icon-btn small" title="Zoom in"><svg viewBox="0 0 24 24"><path d="M6 12h12M12 6v12"/></svg></button>
+    <button id="fitBtn" class="icon-btn small" title="Fit everything"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+  </div>
+
+  <!-- selection menu -->
+  <div id="selMenu" class="float hidden">
+    <button id="dupBtn" title="Duplicate"><svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 00-1-1H5a1 1 0 00-1 1v10a1 1 0 001 1h3"/></svg></button>
+    <button id="delBtn" title="Delete"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>
+  </div>
+
+  <!-- boards drawer -->
+  <div id="drawerScrim" class="scrim hidden"></div>
+  <aside id="drawer" class="hidden">
+    <div class="drawer-head">
+      <h2>Your boards</h2>
+      <button id="newBoardBtn" class="primary">+ New board</button>
+    </div>
+    <div id="boardList"></div>
+    <p class="fine">Boards save on this device for now. Accounts + sync are coming with Supabase.</p>
+  </aside>
+
+  <!-- board dialog (new + edit) -->
+  <dialog id="boardDialog">
+    <form method="dialog" id="boardForm">
+      <h2 id="boardDialogTitle">New board</h2>
+      <label class="field">Name
+        <input name="name" type="text" placeholder="Untitled board" maxlength="60">
+      </label>
+
+      <div class="field">Background
+        <div class="chips" id="bgChips"></div>
+      </div>
+      <div class="field">Paper color
+        <div class="chips" id="paperChips"></div>
+      </div>
+
+      <div class="field">Shape perfecting
+        <div class="seg" id="snapSeg">
+          <label><input type="radio" name="snap" value="off"><span>Off</span></label>
+          <label><input type="radio" name="snap" value="hold"><span>Hold to snap</span></label>
+          <label><input type="radio" name="snap" value="auto"><span>Auto</span></label>
+        </div>
+        <small>Hold: draw a shape and keep your pen still for a sec. Auto: shapes snap when you lift.</small>
+      </div>
+
+      <label class="toggle"><input type="checkbox" name="infinite"><span>Infinite zoom</span></label>
+      <label class="toggle"><input type="checkbox" name="gridSnap"><span>Snap shapes to grid</span></label>
+      <label class="toggle disabled"><input type="checkbox" disabled><span>Math mode <em>coming soon</em></span></label>
+
+      <div class="dialog-actions">
+        <button value="cancel" class="ghost">Cancel</button>
+        <button value="ok" class="primary" id="boardOkBtn">Create</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- account settings -->
+  <dialog id="settingsDialog">
+    <form method="dialog" id="settingsForm">
+      <h2>Settings</h2>
+      <div class="field">What are you drawing with?
+        <div class="radio-list">
+          <label><input type="radio" name="input" value="auto"><span><b>Auto-detect</b><small>Switches to Pencil mode the first time it sees an Apple Pencil</small></span></label>
+          <label><input type="radio" name="input" value="pencil"><span><b>Apple Pencil / stylus</b><small>Pencil draws, fingers scroll + zoom (palm rejection)</small></span></label>
+          <label><input type="radio" name="input" value="touch"><span><b>Finger</b><small>One finger draws, two fingers scroll + zoom</small></span></label>
+          <label><input type="radio" name="input" value="mouse"><span><b>Mouse / trackpad</b><small>Click to draw, scroll to pan, pinch or Ctrl+scroll to zoom</small></span></label>
+        </div>
+        <small>Saved on this device, so your iPad and laptop can be different.</small>
+      </div>
+      <label class="field">Smoothing <span id="smoothVal"></span>
+        <input type="range" name="smoothing" min="0" max="1" step="0.05">
+        <small>Higher = steadier lines (helps with finger or mouse)</small>
+      </label>
+      <div class="dialog-actions">
+        <button value="ok" class="primary">Done</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- calculator -->
+  <div id="calc" class="float hidden">
+    <div class="calc-head" id="calcHead">
+      <span>Calculator</span>
+      <div class="calc-head-btns">
+        <button id="calcMode" class="pill">Sci</button>
+        <button id="calcClose" class="pill">✕</button>
+      </div>
+    </div>
+    <input id="calcInput" type="text" inputmode="none" autocomplete="off" spellcheck="false" placeholder="0">
+    <div id="calcResult" class="calc-result"></div>
+    <div id="calcSci" class="calc-grid sci hidden"></div>
+    <div id="calcKeys" class="calc-grid"></div>
+    <button id="calcDrop" class="primary wide">Add answer to board</button>
+    <div id="calcHistory"></div>
+  </div>
+
+  <div id="toast" class="hidden"></div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
