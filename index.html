@@ -93,7 +93,12 @@
       <div class="recent-row" id="recentRow"></div>
     </div>
     <div class="pop-section">
-      <div class="pop-label">Shapes</div>
+      <div class="pop-label-row"><span class="pop-label">Shapes</span>
+        <span class="measure-pills">
+          <button class="pill-toggle" data-measure="len" title="Show side lengths">Lengths</button>
+          <button class="pill-toggle" data-measure="ang" title="Show angles">Angles</button>
+          <button class="pill-toggle" data-measure="area" title="Show area">Area</button>
+        </span></div>
       <div class="icon-row" id="shapeRow"></div>
     </div>
   </div>
@@ -155,6 +160,8 @@
       </div>
 
       <label class="toggle"><input type="checkbox" name="infinite"><span>Infinite zoom</span></label>
+      <label class="toggle"><input type="checkbox" name="geoMarks"><span>Geometry marks <small class="toggle-sub">Intersection dots, right-angle boxes and ∥ marks on shapes</small></span></label>
+
       <label class="toggle"><input type="checkbox" name="gridSnap"><span>Snap shapes to grid</span></label>
       <label class="toggle"><input type="checkbox" name="mathMode"><span>Math mode <small class="toggle-sub">Handwritten math turns into clean math text. The ∑ lasso converts on demand</small></span></label>
       <label class="toggle"><input type="checkbox" name="mathAuto"><span>Auto-convert as I write <small class="toggle-sub">Pause after writing an equation and it converts by itself</small></span></label>
@@ -293,7 +300,10 @@
     </div>
     <canvas id="graphCanvas"></canvas>
     <div id="graphList"></div>
-    <button id="graphAdd" class="ghost small">+ Add equation</button>
+    <div class="graph-foot">
+      <button id="graphAdd" class="ghost small">+ Add equation</button>
+      <button id="graphAddBoard" class="primary small">Add to board</button>
+    </div>
   </div>
 
   <div id="toast" class="hidden"></div>

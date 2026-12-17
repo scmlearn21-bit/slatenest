@@ -11,6 +11,14 @@ An infinite, Ziteboard-style whiteboard made for iPad + Apple Pencil (and finger
 - **Auto math**: in math mode, write an equation and pause, and it turns into clean math by itself
 - **Graphing calculator**: tap *Graph* on any equation (or the graph button in the toolbar). It's a floating panel you can drag, resize and 📌 pin so it stays open while you draw. It marks x-intercepts, and for equations like `x^2 = 4` it plots both sides and marks the solutions
 
+## v0.5: smart shapes + graphs on the board
+
+- **More shapes:** pentagon, hexagon, star (outline *or* one-stroke pentagram), equilateral and right triangles, squares/rectangles at any angle, rhombus, parallelogram, single-stroke arrows. Draw a little **V** at the end of a line to turn it into an arrow
+- **Snapping:** line ends snap to corners, edge midpoints and circle centers. Lines drawn almost parallel/perpendicular to another line snap to exact ∥ / ⊥
+- **Geometry marks** (board setting): intersection dots, right-angle boxes, ∥ chevrons on slanted parallel lines
+- **Measurements** (optional, in the style panel): turn on **Lengths**, **Angles** and/or **Area** separately (1 grid square = 1 unit)
+- **Graphs on the board:** graph panel → *Add to board*. Select a board graph → *Edit graph* to change it, and edits sync live
+
 ## v0.4: instant on-device math reading
 
 - Handwriting is read **right on your device** in about a second, with no internet after the first load (the ~7 MB model is cached)

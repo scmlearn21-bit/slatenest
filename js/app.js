@@ -83,6 +83,8 @@ function newBoard(opts = {}) {
     gridSnap: opts.gridSnap ?? false,
     mathMode: opts.mathMode ?? true,
     mathAuto: opts.mathAuto ?? true,
+    geoMarks: opts.geoMarks ?? true,
+    measure: opts.measure || { len: false, ang: false, area: false },
     cam: { x: 0, y: 0, z: 1 },
     items: [],
     updated: Date.now(),
@@ -230,7 +232,7 @@ function rdp(pts, eps) {
    ========================================================= */
 const pathCache = new WeakMap();
 let boundsCache = new WeakMap();
-const isBoxItem = (item) => item.t === 'text' || item.t === 'math';
+const isBoxItem = (item) => item.t === 'text' || item.t === 'math' || item.t === 'graph';
 function touch(item) {
   pathCache.delete(item);
   boundsCache.delete(item);
@@ -265,6 +267,8 @@ function itemBounds(item) {
   } else if (item.t === 'math') {
     const [w, h] = mathSize(item);
     b = { x0: item.x, y0: item.y, x1: item.x + w, y1: item.y + h };
+  } else if (item.t === 'graph') {
+    b = { x0: item.x, y0: item.y, x1: item.x + item.w, y1: item.y + item.h };
   } else {
     const r = item.t === 'ink' ? item.size : item.size / 2;
     const bb = boundsOf(item.pts);
@@ -406,6 +410,8 @@ function drawItem(c, item) {
     c.textBaseline = 'top';
     c.font = `500 ${item.size}px ${getComputedStyle(document.body).fontFamily}`;
     textLines(item).forEach((line, i) => c.fillText(line, item.x, item.y + i * item.size * 1.25));
+  } else if (item.t === 'graph') {
+    drawGraphItem(c, item);
   } else if (item.t === 'math') {
     const m = mathImage(item.latex, color);
     const [w, h] = mathSize(item);
@@ -456,7 +462,7 @@ function scaleItem(item, ax, ay, s) {
   if (isBoxItem(item)) {
     item.x = ax + (item.x - ax) * s;
     item.y = ay + (item.y - ay) * s;
-    item.size *= s;
+    if (item.t === 'graph') { item.w *= s; item.h *= s; } else item.size *= s;
   } else {
     for (const p of item.pts) {
       p[0] = ax + (p[0] - ax) * s;
@@ -544,6 +550,183 @@ function snapAngle(a, b) {
   return b;
 }
 
+const DEG = Math.PI / 180;
+// interior angle at b (degrees)
+function angleAt(a, b, c) {
+  const v1 = [a[0] - b[0], a[1] - b[1]];
+  const v2 = [c[0] - b[0], c[1] - b[1]];
+  const cos = (v1[0] * v2[0] + v1[1] * v2[1]) / ((Math.hypot(...v1) * Math.hypot(...v2)) || 1);
+  return Math.acos(clamp(cos, -1, 1)) / DEG;
+}
+const dirOf = (a, b) => Math.atan2(b[1] - a[1], b[0] - a[0]);
+// difference between two line directions, ignoring which way they point (0..90°)
+function lineAngleDiff(a1, a2) {
+  let d = Math.abs(a1 - a2) % Math.PI;
+  if (d > Math.PI / 2) d = Math.PI - d;
+  return d / DEG;
+}
+function regularPolygon(cx, cy, r, n, rot) {
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const a = rot + (i * 2 * Math.PI) / n;
+    out.push([cx + Math.cos(a) * r, cy + Math.sin(a) * r]);
+  }
+  return out;
+}
+function centroid(pts) {
+  return [pts.reduce((s, p) => s + p[0], 0) / pts.length, pts.reduce((s, p) => s + p[1], 0) / pts.length];
+}
+// snap a rotation so the shape sits "upright" when it's close
+function niceRotation(rot, n) {
+  const up = -Math.PI / 2;
+  const step = (2 * Math.PI) / n;
+  let k = Math.round((rot - up) / step);
+  const snapped = up + k * step;
+  const off = Math.abs(rot - snapped);
+  return off < 14 * DEG ? snapped : rot;
+}
+function segIntersect(p1, p2, p3, p4) {
+  const d = (p2[0] - p1[0]) * (p4[1] - p3[1]) - (p2[1] - p1[1]) * (p4[0] - p3[0]);
+  if (Math.abs(d) < 1e-9) return null;
+  const t = ((p3[0] - p1[0]) * (p4[1] - p3[1]) - (p3[1] - p1[1]) * (p4[0] - p3[0])) / d;
+  const u = ((p3[0] - p1[0]) * (p2[1] - p1[1]) - (p3[1] - p1[1]) * (p2[0] - p1[0])) / d;
+  if (t < 0 || t > 1 || u < 0 || u > 1) return null;
+  return [p1[0] + t * (p2[0] - p1[0]), p1[1] + t * (p2[1] - p1[1]), t, u];
+}
+function selfIntersects(poly) {
+  for (let i = 0; i < poly.length; i++) {
+    for (let j = i + 2; j < poly.length; j++) {
+      if (i === 0 && j === poly.length - 1) continue;
+      if (segIntersect(poly[i], poly[(i + 1) % poly.length], poly[j], poly[(j + 1) % poly.length])) return true;
+    }
+  }
+  return false;
+}
+// drop vertices where the path barely bends
+function mergeStraight(poly, minTurn = 22) {
+  let out = poly.slice();
+  let changed = true;
+  while (changed && out.length > 3) {
+    changed = false;
+    for (let i = 0; i < out.length; i++) {
+      const a = out[(i - 1 + out.length) % out.length], b = out[i], c = out[(i + 1) % out.length];
+      if (180 - angleAt(a, b, c) < minTurn) {
+        out.splice(i, 1);
+        changed = true;
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+function refineTriangle(t) {
+  const sides = [dist(t[0], t[1]), dist(t[1], t[2]), dist(t[2], t[0])];
+  const mean = (sides[0] + sides[1] + sides[2]) / 3;
+  if (sides.every((s) => Math.abs(s - mean) / mean < 0.13)) {
+    const c = centroid(t);
+    const r = t.reduce((s, p) => s + dist(p, c), 0) / 3;
+    const rot = niceRotation(Math.atan2(t[0][1] - c[1], t[0][0] - c[0]), 3);
+    return { kind: 'triangle', label: 'equilateral', pts: regularPolygon(c[0], c[1], r, 3, rot) };
+  }
+  for (let i = 0; i < 3; i++) {
+    const a = t[(i + 2) % 3], b = t[i], c = t[(i + 1) % 3];
+    if (Math.abs(angleAt(a, b, c) - 90) < 9) {
+      // keep the corner and the first leg, make the other leg exactly perpendicular
+      let d1 = dirOf(b, a);
+      if (Math.abs(((d1 / DEG) % 90 + 90) % 90) < 7 || Math.abs(((d1 / DEG) % 90 + 90) % 90 - 90) < 7) {
+        d1 = Math.round(d1 / (Math.PI / 2)) * (Math.PI / 2);
+      }
+      const l1 = dist(b, a), l2 = dist(b, c);
+      const cross = (a[0] - b[0]) * (c[1] - b[1]) - (a[1] - b[1]) * (c[0] - b[0]);
+      const d2 = d1 + (cross > 0 ? Math.PI / 2 : -Math.PI / 2);
+      const A = [b[0] + Math.cos(d1) * l1, b[1] + Math.sin(d1) * l1];
+      const C = [b[0] + Math.cos(d2) * l2, b[1] + Math.sin(d2) * l2];
+      return { kind: 'triangle', label: 'right', pts: [A, [b[0], b[1]], C] };
+    }
+  }
+  return { kind: 'triangle', pts: t };
+}
+
+function refineQuad(q) {
+  const ang = q.map((p, i) => angleAt(q[(i + 3) % 4], p, q[(i + 1) % 4]));
+  const sides = q.map((p, i) => dist(p, q[(i + 1) % 4]));
+  const meanS = sides.reduce((a, b) => a + b, 0) / 4;
+  const par1 = lineAngleDiff(dirOf(q[0], q[1]), dirOf(q[3], q[2])) < 11;
+  const par2 = lineAngleDiff(dirOf(q[1], q[2]), dirOf(q[0], q[3])) < 11;
+  const equal = sides.every((s) => Math.abs(s - meanS) / meanS < 0.15);
+  if (ang.every((a) => Math.abs(a - 90) < 11)) {
+    // rotated rectangle / square
+    const c = centroid(q);
+    const rot = dirOf(q[0], q[1]);
+    let w = (sides[0] + sides[2]) / 2, h = (sides[1] + sides[3]) / 2;
+    if (Math.abs(w - h) / Math.max(w, h) < 0.1) w = h = (w + h) / 2;
+    const ux = [Math.cos(rot), Math.sin(rot)], uy = [-Math.sin(rot), Math.cos(rot)];
+    const sgn = ((q[1][0] - q[0][0]) * (q[2][1] - q[1][1]) - (q[1][1] - q[0][1]) * (q[2][0] - q[1][0])) > 0 ? 1 : -1;
+    const corner = (sx, sy) => [c[0] + ux[0] * sx * w / 2 + uy[0] * sy * sgn * h / 2, c[1] + ux[1] * sx * w / 2 + uy[1] * sy * sgn * h / 2];
+    return { kind: 'rect', label: w === h ? 'square' : 'rectangle', pts: [corner(-1, -1), corner(1, -1), corner(1, 1), corner(-1, 1)] };
+  }
+  if (par1 && par2 && equal) {
+    // rhombus / diamond: perpendicular diagonals through the center
+    const c = centroid(q);
+    let d1 = dirOf(q[0], q[2]);
+    const l1 = dist(q[0], q[2]) / 2, l2 = dist(q[1], q[3]) / 2;
+    if (lineAngleDiff(d1, Math.PI / 2) < 10) d1 = Math.PI / 2;
+    else if (lineAngleDiff(d1, 0) < 10) d1 = 0;
+    const d2 = d1 + Math.PI / 2;
+    return {
+      kind: 'quad', label: 'rhombus',
+      pts: [
+        [c[0] - Math.cos(d1) * l1, c[1] - Math.sin(d1) * l1], [c[0] - Math.cos(d2) * l2, c[1] - Math.sin(d2) * l2],
+        [c[0] + Math.cos(d1) * l1, c[1] + Math.sin(d1) * l1], [c[0] + Math.cos(d2) * l2, c[1] + Math.sin(d2) * l2],
+      ],
+    };
+  }
+  if (par1 && par2) {
+    return { kind: 'quad', label: 'parallelogram', pts: [q[0], q[1], q[2], [q[0][0] + q[2][0] - q[1][0], q[0][1] + q[2][1] - q[1][1]]] };
+  }
+  return { kind: 'quad', label: par1 || par2 ? 'trapezoid' : '', pts: q };
+}
+
+function makeStar(c, rOut, rot, n = 5, ratio = 0.38) {
+  const out = [];
+  for (let i = 0; i < n * 2; i++) {
+    const r = i % 2 ? rOut * ratio : rOut;
+    const a = rot + (i * Math.PI) / n;
+    out.push([c[0] + Math.cos(a) * r, c[1] + Math.sin(a) * r]);
+  }
+  return out;
+}
+
+// open strokes: single-stroke arrow (shaft + head)
+function recognizeOpen(pts, diag) {
+  const simp = rdp(pts, diag * 0.08);
+  if (simp.length < 3 || simp.length > 6) return null;
+  const A = simp[0], T = simp[1];
+  const shaft = dist(A, T);
+  if (shaft < diag * 0.6) return null;
+  const rest = simp.slice(2);
+  if (!rest.every((p) => dist(p, T) < shaft * 0.5)) return null;
+  const ang = angleAt(A, T, simp[2]);
+  if (ang < 12 || ang > 70) return null;
+  return { kind: 'arrow', closed: false, pts: [A, snapAngle(A, T)] };
+}
+
+// a small "V" drawn at the end of a line → that line becomes an arrow
+function isCaret(raw) {
+  const pts = raw.map((p) => [p[0], p[1]]);
+  const bb = boundsOf(pts);
+  const diag = Math.hypot(bb.x1 - bb.x0, bb.y1 - bb.y0);
+  if (diag * cam.z > 140 || diag * cam.z < 8) return null;
+  const simp = rdp(pts, diag * 0.12);
+  if (simp.length !== 3) return null;
+  const [a, b, c] = simp;
+  const ang = angleAt(a, b, c);
+  if (ang < 20 || ang > 110) return null;
+  if (Math.abs(dist(a, b) - dist(b, c)) / Math.max(dist(a, b), dist(b, c)) > 0.6) return null;
+  return b;
+}
+
 function recognize(raw, strict = false) {
   const pts = raw.map((p) => [p[0], p[1]]);
   if (pts.length < 5) return null;
@@ -557,52 +740,83 @@ function recognize(raw, strict = false) {
   const last = pts[pts.length - 1];
   const gap = dist(first, last);
 
-  // Straight line
-  if (gap / len > 0.94) {
-    return { kind: 'line', closed: false, pts: [first, snapAngle(first, last)] };
-  }
-  // Must be (nearly) closed for the rest
-  if (gap > diag * 0.3) return null;
+  if (gap / len > 0.94) return { kind: 'line', closed: false, pts: [first, snapAngle(first, last)] };
+  if (gap > diag * 0.3) return recognizeOpen(pts, diag);
 
   const cx = (bb.x0 + bb.x1) / 2;
   const cy = (bb.y0 + bb.y1) / 2;
   const candidates = [];
 
-  // Ellipse / circle
+  // ellipse / circle
   let rx = Math.max(w / 2, 1);
   let ry = Math.max(h / 2, 1);
   candidates.push({ kind: 'ellipse', err: ellipseError(pts, cx, cy, rx, ry), make: () => {
     if (Math.abs(rx - ry) / Math.max(rx, ry) < 0.14) rx = ry = (rx + ry) / 2;
-    return ellipsePts(cx, cy, rx, ry);
+    return { pts: ellipsePts(cx, cy, rx, ry), label: rx === ry ? 'circle' : 'ellipse' };
   } });
 
-  // Axis-aligned rectangle
+  // axis-aligned rectangle
   const rect = [[bb.x0, bb.y0], [bb.x1, bb.y0], [bb.x1, bb.y1], [bb.x0, bb.y1]];
-  candidates.push({ kind: 'rect', err: polyError(pts, rect), make: () => rect });
+  candidates.push({ kind: 'rect', err: polyError(pts, rect), make: () => {
+    const sq = Math.abs(w - h) / Math.max(w, h) < 0.1;
+    if (sq) {
+      const s = (w + h) / 2;
+      return { pts: [[cx - s / 2, cy - s / 2], [cx + s / 2, cy - s / 2], [cx + s / 2, cy + s / 2], [cx - s / 2, cy + s / 2]], label: 'square' };
+    }
+    return { pts: rect, label: 'rectangle' };
+  } });
 
-  // Triangle / rotated quad from simplification
-  let simp = rdp(pts, diag * 0.09);
+  // polygons from simplification
+  let simp = rdp(pts, diag * 0.06);
   if (simp.length > 2 && dist(simp[0], simp[simp.length - 1]) < diag * 0.3) simp = simp.slice(0, -1);
-  if (simp.length === 3 || simp.length === 4) {
-    candidates.push({ kind: simp.length === 3 ? 'triangle' : 'quad', err: polyError(pts, simp), make: () => simp });
+  simp = mergeStraight(simp);
+  const n = simp.length;
+  const addPoly = (r) => candidates.push({ kind: r.kind, err: polyError(pts, r.pts), make: () => r });
+
+  if (n === 3) addPoly(refineTriangle(simp));
+  if (n === 4) addPoly(refineQuad(simp));
+  if (n === 5 || n === 6) {
+    const c = centroid(simp);
+    const r = simp.reduce((s, p) => s + dist(p, c), 0) / n;
+    const rot = niceRotation(Math.atan2(simp[0][1] - c[1], simp[0][0] - c[0]), n);
+    if (n === 5 && selfIntersects(simp)) {
+      // pentagram drawn in one go → clean star
+      addPoly({ kind: 'star', label: 'star', pts: makeStar(c, r, niceRotation(rot, 5)) });
+    } else {
+      addPoly({ kind: n === 5 ? 'pentagon' : 'hexagon', label: n === 5 ? 'pentagon' : 'hexagon', pts: regularPolygon(c[0], c[1], r, n, rot) });
+    }
+  }
+  if (n >= 8 && n <= 12 && n % 2 === 0) {
+    // star outline: alternating far / near points
+    const c = centroid(simp);
+    const ds = simp.map((p) => dist(p, c));
+    const outer = ds.filter((_, i) => i % 2 === 0), inner = ds.filter((_, i) => i % 2 === 1);
+    const [o, ii] = [outer.reduce((a, b) => a + b, 0) / outer.length, inner.reduce((a, b) => a + b, 0) / inner.length];
+    const big = Math.max(o, ii), small = Math.min(o, ii);
+    if (small / big < 0.7) {
+      const startIdx = o > ii ? 0 : 1;
+      const rot = Math.atan2(simp[startIdx][1] - c[1], simp[startIdx][0] - c[0]);
+      addPoly({ kind: 'star', label: 'star', pts: makeStar(c, big, niceRotation(rot, n / 2), n / 2, small / big) });
+    }
   }
 
-  // a nearly-straight rectangle should come out perfectly straight
-  const rectC = candidates.find((c) => c.kind === 'rect');
-  const quadC = candidates.find((c) => c.kind === 'quad');
-  if (rectC && quadC) {
-    const nearlyStraight = simp.every((p, i) => {
-      const q = simp[(i + 1) % simp.length];
-      const ang = Math.abs(Math.atan2(q[1] - p[1], q[0] - p[0])) % (Math.PI / 2);
-      return Math.min(ang, Math.PI / 2 - ang) < (6 * Math.PI) / 180;
+  // nearly-straight rectangles come out perfectly straight
+  const rectC = candidates[1]; // the axis-aligned rectangle added above
+  const quadLike = candidates.filter((c) => c !== rectC && (c.kind === 'rect' || c.kind === 'quad'));
+  for (const qc of quadLike) {
+    const qpts = qc.make().pts;
+    const straight = qpts.every((p, i) => {
+      const q2 = qpts[(i + 1) % qpts.length];
+      return lineAngleDiff(dirOf(p, q2), 0) < 6 || lineAngleDiff(dirOf(p, q2), Math.PI / 2) < 6;
     });
-    if (nearlyStraight || rectC.err < quadC.err * 1.6) quadC.err = Infinity;
+    if (straight && rectC) qc.err = Infinity;
   }
 
   candidates.sort((a, b) => a.err - b.err);
   const best = candidates[0];
-  if (best.err > diag * (strict ? 0.045 : 0.07)) return null;
-  return { kind: best.kind, closed: true, pts: best.make() };
+  if (best.err > diag * (strict ? 0.045 : 0.075)) return null;
+  const made = best.make();
+  return { kind: best.kind, label: made.label || '', closed: true, pts: made.pts };
 }
 
 function gridSnapShape(shape) {
@@ -615,6 +829,320 @@ function gridSnapShape(shape) {
     return { ...shape, pts: ellipsePts((x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / 2, (y1 - y0) / 2) };
   }
   return { ...shape, pts: shape.pts.map((p) => [s(p[0]), s(p[1])]) };
+}
+
+/* =========================================================
+   Geometry brain: snapping, ∥ / ⊥, intersections, measurements
+   ========================================================= */
+const isLineLike = (it) => it.t === 'shape' && (it.kind === 'line' || it.kind === 'arrow') && it.pts.length === 2;
+const isPolyShape = (it) => it.t === 'shape' && it.closed && it.kind !== 'ellipse';
+
+function shapeEdges(it) {
+  if (it.t !== 'shape') return [];
+  const out = [];
+  const n = it.pts.length;
+  const m = it.closed ? n : n - 1;
+  for (let i = 0; i < m; i++) out.push([it.pts[i], it.pts[(i + 1) % n]]);
+  return out;
+}
+
+// points other shapes can snap to: corners, edge midpoints, circle centers
+function snapFeatures(exclude) {
+  const f = [];
+  for (const it of board.items) {
+    if (it === exclude || it.t !== 'shape') continue;
+    if (it.kind === 'ellipse') {
+      const b = boundsOf(it.pts);
+      f.push([(b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2]);
+      continue;
+    }
+    for (const p of it.pts) f.push(p);
+    for (const [a, b] of shapeEdges(it)) f.push([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]);
+  }
+  return f;
+}
+function nearestFeature(p, feats, tol) {
+  let best = null, bd = tol;
+  for (const q of feats) {
+    const d = dist(p, q);
+    if (d < bd) { bd = d; best = q; }
+  }
+  return best;
+}
+
+// tidy a new shape against what's already on the board
+function snapShapeToBoard(shape, exclude = null) {
+  if (board.snap === 'off') return shape;
+  const tol = 14 / cam.z;
+  const feats = snapFeatures(exclude);
+  let pts = shape.pts.map((p) => [p[0], p[1]]);
+  const line = !shape.closed && pts.length === 2;
+
+  if (line) {
+    // endpoints snap independently
+    const sa = nearestFeature(pts[0], feats, tol);
+    const sb = nearestFeature(pts[1], feats, tol);
+    if (sa) pts[0] = [sa[0], sa[1]];
+    if (sb) pts[1] = [sb[0], sb[1]];
+    if (!(sa && sb)) {
+      // make it exactly parallel / perpendicular to a nearby existing line
+      const myDir = dirOf(pts[0], pts[1]);
+      const L = dist(pts[0], pts[1]);
+      let target = null;
+      for (const it of board.items) {
+        if (it === exclude) continue;
+        for (const [a, b] of shapeEdges(it)) {
+          const d = dirOf(a, b);
+          if (it.kind === 'ellipse') continue;
+          if (lineAngleDiff(myDir, d) < 4) { target = d; break; }
+          if (Math.abs(lineAngleDiff(myDir, d) - 90) < 4) { target = d + Math.PI / 2; break; }
+        }
+        if (target !== null) break;
+      }
+      if (target !== null) {
+        // keep its direction (not flipped), rotate around the anchored end
+        if (Math.cos(target - myDir) < 0) target += Math.PI;
+        if (sb && !sa) pts[0] = [pts[1][0] - Math.cos(target) * L, pts[1][1] - Math.sin(target) * L];
+        else pts[1] = [pts[0][0] + Math.cos(target) * L, pts[0][1] + Math.sin(target) * L];
+      }
+    }
+  } else {
+    // closed shapes move as a whole so they stay perfect
+    let shift = null;
+    const anchors = shape.kind === 'ellipse' ? [centroid(pts)] : pts;
+    for (const p of anchors) {
+      const q = nearestFeature(p, feats, tol);
+      if (q) { shift = [q[0] - p[0], q[1] - p[1]]; break; }
+    }
+    if (shift) pts = pts.map((p) => [p[0] + shift[0], p[1] + shift[1]]);
+  }
+  return { ...shape, pts };
+}
+
+// ---------- marks (computed per frame from the shapes on screen) ----------
+function geometryMarks() {
+  const shapes = board.items.filter((it) => it.t === 'shape');
+  const marks = { dots: [], rightAngles: [], parallel: [] };
+  if (board.geoMarks === false || !shapes.length) return marks;
+  const lines = shapes.filter(isLineLike);
+
+  // intersections of lines with every other shape
+  for (const L of lines) {
+    const [a, b] = L.pts;
+    for (const S of shapes) {
+      if (S === L) continue;
+      for (const [c, d] of shapeEdges(S)) {
+        const hit = segIntersect(a, b, c, d);
+        if (!hit) continue;
+        const atEnd = (hit[2] < 0.02 || hit[2] > 0.98) && (hit[3] < 0.02 || hit[3] > 0.98);
+        if (atEnd && S.kind !== 'ellipse') continue; // lines that just meet at a corner
+        marks.dots.push([hit[0], hit[1]]);
+        // ⊥ where two straight edges cross / meet at 90°
+        if (S.kind !== 'ellipse' && Math.abs(lineAngleDiff(dirOf(a, b), dirOf(c, d)) - 90) < 0.6) {
+          marks.rightAngles.push({ at: [hit[0], hit[1]], u: dirOf(a, b), v: dirOf(c, d), a, b, c, d });
+        }
+      }
+    }
+  }
+  // lines that meet end-to-end at 90°
+  for (let i = 0; i < lines.length; i++) {
+    for (let j = i + 1; j < lines.length; j++) {
+      const A = lines[i].pts, B = lines[j].pts;
+      for (const p of A) for (const q of B) {
+        if (dist(p, q) < 0.5 / cam.z && Math.abs(lineAngleDiff(dirOf(A[0], A[1]), dirOf(B[0], B[1])) - 90) < 0.6) {
+          const other = (P, x) => (dist(P[0], x) < dist(P[1], x) ? P[1] : P[0]);
+          marks.rightAngles.push({ at: p, toA: other(A, p), toB: other(B, p) });
+        }
+      }
+    }
+  }
+  // right angles inside triangles / quads that aren't plain rectangles
+  for (const S of shapes) {
+    if (!isPolyShape(S) || S.kind === 'rect' || S.pts.length > 4) continue;
+    const n = S.pts.length;
+    S.pts.forEach((p, i) => {
+      const prev = S.pts[(i - 1 + n) % n], next = S.pts[(i + 1) % n];
+      if (Math.abs(angleAt(prev, p, next) - 90) < 0.6) marks.rightAngles.push({ at: p, toA: prev, toB: next });
+    });
+  }
+  // parallel pairs of separate (slanted) lines: horizontal/vertical ones would mark everything
+  const slanted = lines.filter((L) => L.kind === 'line' && lineAngleDiff(dirOf(L.pts[0], L.pts[1]), 0) > 2 && lineAngleDiff(dirOf(L.pts[0], L.pts[1]), Math.PI / 2) > 2);
+  const used = new Set();
+  let group = 0;
+  for (let i = 0; i < slanted.length; i++) {
+    if (used.has(i)) continue;
+    const di = dirOf(slanted[i].pts[0], slanted[i].pts[1]);
+    const members = [i];
+    for (let j = i + 1; j < slanted.length; j++) {
+      if (used.has(j)) continue;
+      if (lineAngleDiff(di, dirOf(slanted[j].pts[0], slanted[j].pts[1])) < 0.4) members.push(j);
+    }
+    if (members.length > 1) {
+      group++;
+      for (const m of members) {
+        used.add(m);
+        marks.parallel.push({ line: slanted[m].pts, ticks: Math.min(group, 3) });
+      }
+    }
+  }
+  return marks;
+}
+
+function drawGeometryMarks(c) {
+  const m = geometryMarks();
+  const ink = isDarkPaper() ? 'rgba(255,255,255,0.85)' : 'rgba(24,24,27,0.85)';
+  c.save();
+  c.strokeStyle = ink;
+  c.fillStyle = ink;
+  c.lineWidth = 1.4;
+  // intersection dots
+  for (const [x, y] of m.dots) {
+    const [sx, sy] = toScreen(x, y);
+    c.beginPath(); c.arc(sx, sy, 3.6, 0, Math.PI * 2);
+    c.fillStyle = '#3a6ea5'; c.fill();
+    c.fillStyle = ink;
+  }
+  // right-angle boxes
+  const S = 11;
+  for (const r of m.rightAngles) {
+    const P = toScreen(...r.at);
+    let u, v;
+    if (r.toA) {
+      const A = toScreen(...r.toA), B = toScreen(...r.toB);
+      const la = Math.hypot(A[0] - P[0], A[1] - P[1]) || 1, lb = Math.hypot(B[0] - P[0], B[1] - P[1]) || 1;
+      u = [(A[0] - P[0]) / la, (A[1] - P[1]) / la];
+      v = [(B[0] - P[0]) / lb, (B[1] - P[1]) / lb];
+    } else {
+      u = [Math.cos(r.u), Math.sin(r.u)];
+      v = [Math.cos(r.v), Math.sin(r.v)];
+    }
+    c.beginPath();
+    c.moveTo(P[0] + u[0] * S, P[1] + u[1] * S);
+    c.lineTo(P[0] + u[0] * S + v[0] * S, P[1] + u[1] * S + v[1] * S);
+    c.lineTo(P[0] + v[0] * S, P[1] + v[1] * S);
+    c.stroke();
+  }
+  // parallel tick marks (">" chevrons at the middle of each line)
+  for (const p of m.parallel) {
+    const A = toScreen(...p.line[0]), B = toScreen(...p.line[1]);
+    const mid = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2];
+    const a = Math.atan2(B[1] - A[1], B[0] - A[0]);
+    for (let k = 0; k < p.ticks; k++) {
+      const off = (k - (p.ticks - 1) / 2) * 7;
+      const tip = [mid[0] + Math.cos(a) * (off + 4), mid[1] + Math.sin(a) * (off + 4)];
+      c.beginPath();
+      for (const s of [-1, 1]) {
+        c.moveTo(tip[0], tip[1]);
+        c.lineTo(tip[0] - Math.cos(a + s * 0.6) * 8, tip[1] - Math.sin(a + s * 0.6) * 8);
+      }
+      c.stroke();
+    }
+  }
+  c.restore();
+}
+
+// ---------- measurements ----------
+const units = (v) => v / GRID; // 1 grid square = 1 unit
+const fmtLen = (v) => {
+  const u = units(v);
+  return (u >= 100 ? u.toFixed(0) : u.toFixed(1)).replace(/\.0$/, '');
+};
+function polygonArea(pts) {
+  let a = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i], q = pts[(i + 1) % pts.length];
+    a += p[0] * q[1] - q[0] * p[1];
+  }
+  return Math.abs(a) / 2;
+}
+
+function measureLabel(c, x, y, text, strong = false) {
+  c.font = `${strong ? 600 : 500} 11.5px ${getComputedStyle(document.body).fontFamily}`;
+  const w = c.measureText(text).width + 10;
+  c.fillStyle = strong ? 'rgba(24,24,27,0.88)' : 'rgba(255,255,255,0.92)';
+  c.strokeStyle = 'rgba(24,24,27,0.12)';
+  c.lineWidth = 1;
+  c.beginPath();
+  c.roundRect ? c.roundRect(x - w / 2, y - 9, w, 18, 9) : c.rect(x - w / 2, y - 9, w, 18);
+  c.fill();
+  if (!strong) c.stroke();
+  c.fillStyle = strong ? '#fafaf9' : 'rgba(24,24,27,0.85)';
+  c.textAlign = 'center';
+  c.textBaseline = 'middle';
+  c.fillText(text, x, y + 0.5);
+  c.textAlign = 'left';
+}
+
+// which measurements this board shows (all off unless turned on)
+function measureOpts() {
+  const m = board.measure;
+  if (m === true) return { len: true, ang: true, area: true }; // older boards
+  return { len: false, ang: false, area: false, ...(m && typeof m === 'object' ? m : {}) };
+}
+
+function drawMeasurements(c, it) {
+  if (it.t !== 'shape') return;
+  const M = measureOpts();
+  if (it.kind === 'ellipse') {
+    const b = boundsOf(it.pts);
+    const rx = (b.x1 - b.x0) / 2, ry = (b.y1 - b.y0) / 2;
+    const [cx, cy] = toScreen((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2);
+    const circle = Math.abs(rx - ry) / Math.max(rx, ry) < 0.01;
+    // radius line
+    const [ex, ey] = toScreen(b.x1, (b.y0 + b.y1) / 2);
+    if (M.len) {
+      c.save();
+      c.setLineDash([4, 4]);
+      c.strokeStyle = 'rgba(58,110,165,0.8)';
+      c.lineWidth = 1.2;
+      c.beginPath(); c.moveTo(cx, cy); c.lineTo(ex, ey); c.stroke();
+      c.restore();
+      measureLabel(c, (cx + ex) / 2, cy - 13, circle ? `r = ${fmtLen(rx)}` : `a = ${fmtLen(rx)}, b = ${fmtLen(ry)}`);
+    }
+    if (M.area) measureLabel(c, cx, cy + (M.len ? 14 : 0), `A = ${(Math.PI * units(rx) * units(ry)).toFixed(1)}`, true);
+    return;
+  }
+  const P = it.pts.map((p) => toScreen(p[0], p[1]));
+  const n = P.length;
+  const ctr = centroid(P);
+  // side lengths, pushed outward from the middle of each edge
+  if (M.len) shapeEdges(it).forEach(([a, b]) => {
+    const A = toScreen(...a), B = toScreen(...b);
+    const mid = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2];
+    let nx = -(B[1] - A[1]), ny = B[0] - A[0];
+    const l = Math.hypot(nx, ny) || 1;
+    nx /= l; ny /= l;
+    if (it.closed && (mid[0] - ctr[0]) * nx + (mid[1] - ctr[1]) * ny < 0) { nx = -nx; ny = -ny; }
+    if (!it.closed) { nx = Math.abs(ny) > 0.5 ? nx : nx; }
+    measureLabel(c, mid[0] + nx * 16, mid[1] + ny * 16, fmtLen(dist(a, b)));
+  });
+  if (!it.closed) {
+    if (M.ang) {
+      const ang = (-dirOf(it.pts[0], it.pts[1]) / DEG + 360) % 360;
+      measureLabel(c, P[1][0] + 18, P[1][1] - 16, Math.round(ang) + '°');
+    }
+    return;
+  }
+  // interior angles (skip for 6+ sided regular shapes and stars to stay clean)
+  if (M.ang && n <= 5 && it.kind !== 'star') {
+    P.forEach((p, i) => {
+      const a = it.pts[(i - 1 + n) % n], b = it.pts[i], cc = it.pts[(i + 1) % n];
+      const ang = angleAt(a, b, cc);
+      const dir = [ctr[0] - p[0], ctr[1] - p[1]];
+      const l = Math.hypot(...dir) || 1;
+      measureLabel(c, p[0] + (dir[0] / l) * 26, p[1] + (dir[1] / l) * 26, Math.round(ang) + '°');
+    });
+  }
+  if (M.area) measureLabel(c, ctr[0], ctr[1], `A = ${(polygonArea(it.pts) / (GRID * GRID)).toFixed(1)}`, true);
+}
+
+function drawAllMeasurements(c) {
+  const M = measureOpts();
+  if (!M.len && !M.ang && !M.area) return; // optional: nothing unless turned on
+  for (const it of board.items) if (it.t === 'shape') drawMeasurements(c, it);
+  if (live && live.shape && drag && (drag.kind === 'shapeDraw' || drag.kind === 'draw')) {
+    drawMeasurements(c, { t: 'shape', kind: live.shape.kind, pts: live.shape.pts, closed: live.shape.closed });
+  }
 }
 
 /* =========================================================
@@ -823,6 +1351,8 @@ function render() {
     ctx.arc(eraserCursor[0], eraserCursor[1], eraserRadius(), 0, Math.PI * 2);
     ctx.stroke();
   }
+  drawGeometryMarks(ctx);
+  drawAllMeasurements(ctx);
   drawSelection();
   updateZoomLabel();
 }
@@ -868,7 +1398,8 @@ function drawSelection() {
 
   if (!drag || (drag.kind !== 'move' && drag.kind !== 'scale')) {
     const only = state.selection.size === 1 ? [...state.selection][0] : null;
-    $('#selGraphBtn').classList.toggle('hidden', !(only && only.t === 'math'));
+    $('#selGraphBtn').classList.toggle('hidden', !(only && (only.t === 'math' || only.t === 'graph')));
+    $('#selGraphBtn span').textContent = only && only.t === 'graph' ? 'Edit graph' : 'Graph';
     menu.classList.remove('hidden');
     const mw = menu.offsetWidth || 86;
     const left = clamp((r.x0 + r.x1) / 2 - mw / 2, 8, viewW - mw - 8);
@@ -1238,7 +1769,7 @@ function moveDrag(e, events, sp) {
       } else if (state.shapeKind === 'line' || state.shapeKind === 'arrow') {
         b = snapAngle(drag.a, wp);
       }
-      live.shape = gridSnapShape({ kind: state.shapeKind, ...shapePoints(state.shapeKind, drag.a, b) });
+      live.shape = snapShapeToBoard(gridSnapShape({ kind: state.shapeKind, ...shapePoints(state.shapeKind, drag.a, b) }));
       requestRender();
       break;
     }
@@ -1266,11 +1797,29 @@ function endDrag() {
           break;
         }
       }
+      // a little "V" at the end of a line turns it into an arrow
+      if (!shape && board.snap !== 'off' && !isHighlighter(live.item)) {
+        const apex = isCaret(live.item.pts);
+        if (apex) {
+          const tol = 26 / cam.z;
+          const target = board.items.find((it) => isLineLike(it) && (dist(it.pts[1], apex) < tol || dist(it.pts[0], apex) < tol));
+          if (target) {
+            checkpoint();
+            if (dist(target.pts[0], apex) < dist(target.pts[1], apex)) target.pts.reverse();
+            target.kind = 'arrow';
+            touch(target);
+            live = null;
+            afterChange();
+            break;
+          }
+        }
+      }
       if (!shape && board.snap === 'auto' && live.item.tool === 'pen' && live.item.pts.length > 10) {
         const r = recognize(live.item.pts, true);
         const bb = boundsOf(live.item.pts);
         if (r && Math.hypot(bb.x1 - bb.x0, bb.y1 - bb.y0) * cam.z > 60) shape = gridSnapShape(r);
       }
+      if (shape) shape = snapShapeToBoard(shape);
       checkpoint();
       if (shape) {
         const item = { t: 'shape', kind: shape.kind, color: live.item.color, size: live.item.brush === 'marker' ? live.item.size * 1.6 : live.item.size, opacity: live.item.opacity, pts: shape.pts, closed: shape.closed };
@@ -1321,7 +1870,8 @@ function endDrag() {
         const bb = boundsOf(shape.pts);
         if (Math.hypot(bb.x1 - bb.x0, bb.y1 - bb.y0) * cam.z > 6) {
           checkpoint();
-          const item = { t: 'shape', kind: shape.kind, color: it.color, size: it.size, opacity: it.opacity, pts: shape.pts, closed: shape.closed };
+          const snapped = snapShapeToBoard(shape);
+          const item = { t: 'shape', kind: shape.kind, color: it.color, size: it.size, opacity: it.opacity, pts: snapped.pts, closed: shape.closed };
           board.items.push(item);
           afterChange();
         }
@@ -1629,6 +2179,15 @@ function buildStylePop() {
     refreshStyleUI();
   });
   $('#styleBtn').addEventListener('click', toggleStylePop);
+  document.querySelectorAll('[data-measure]').forEach((b) =>
+    b.addEventListener('click', () => {
+      const m = measureOpts();
+      m[b.dataset.measure] = !m[b.dataset.measure];
+      board.measure = m;
+      scheduleSave();
+      refreshStyleUI();
+      requestRender();
+    }));
 }
 
 function refreshStyleUI() {
@@ -1664,6 +2223,7 @@ function refreshStyleUI() {
     }
   }
 
+  document.querySelectorAll('[data-measure]').forEach((b) => b.classList.toggle('on', !!measureOpts()[b.dataset.measure]));
   sizeRange.value = state.size;
   opRange.value = Math.round(state.opacity * 100);
   $('#sizeOut').textContent = (+state.size).toFixed(state.size % 1 ? 1 : 0);
@@ -1981,7 +2541,7 @@ function buildBoardChips() {
 
 function openBoardDialog(target) {
   editingBoard = target;
-  const src = target || { name: '', bg: 'grid', paper: 'white', snap: 'hold', infinite: true, gridSnap: false, mathMode: true, mathAuto: true };
+  const src = target || { name: '', bg: 'grid', paper: 'white', snap: 'hold', infinite: true, gridSnap: false, mathMode: true, mathAuto: true, geoMarks: true };
   draft = { bg: src.bg, paper: src.paper };
   $('#boardDialogTitle').textContent = target ? 'Board settings' : 'New board';
   $('#boardOkBtn').textContent = target ? 'Save' : 'Create';
@@ -1991,6 +2551,7 @@ function openBoardDialog(target) {
   boardForm.gridSnap.checked = src.gridSnap;
   boardForm.mathMode.checked = !!src.mathMode;
   boardForm.mathAuto.checked = src.mathAuto !== false;
+  boardForm.geoMarks.checked = src.geoMarks !== false;
   buildBoardChips();
   boardDialog.showModal();
 }
@@ -2006,6 +2567,7 @@ boardDialog.addEventListener('close', () => {
     gridSnap: boardForm.gridSnap.checked,
     mathMode: boardForm.mathMode.checked,
     mathAuto: boardForm.mathAuto.checked,
+    geoMarks: boardForm.geoMarks.checked,
   };
   if (editingBoard) {
     Object.assign(editingBoard, values);
@@ -2863,12 +3425,13 @@ function hideMathChip() {
   mathChip.classList.add('hidden');
 }
 mathChip.addEventListener('click', () => {
-  if (chipItem) openGraph(chipItem.latex);
+  if (chipItem) { setGraphLink(null); openGraph(chipItem.latex); }
   hideMathChip();
 });
 $('#selGraphBtn').addEventListener('click', () => {
   const only = [...state.selection][0];
-  if (only && only.t === 'math') openGraph(only.latex);
+  if (only && only.t === 'math') { setGraphLink(null); openGraph(only.latex); }
+  else if (only && only.t === 'graph') openGraphForItem(only);
 });
 
 /* =========================================================
@@ -2953,9 +3516,15 @@ function drawGraph() {
   }
   const g = gCanvas.getContext('2d');
   g.setTransform(r, 0, 0, r, 0, 0);
+  renderGraph(g, w, h, gView, gExprs);
+  syncLinkedGraph();
+}
+
+// draws a graph into any context: (0,0)-(w,h) in that context's units
+function renderGraph(g, w, h, view, exprs) {
   g.fillStyle = '#fff';
   g.fillRect(0, 0, w, h);
-  const { cx, cy, scale } = gView;
+  const { cx, cy, scale } = view;
   const sx = (x) => w / 2 + (x - cx) * scale;
   const sy = (y) => h / 2 - (y - cy) * scale;
   const xMin = cx - w / 2 / scale, xMax = cx + w / 2 / scale;
@@ -2998,7 +3567,7 @@ function drawGraph() {
 
   // curves
   const n = Math.ceil(w * 1.5);
-  for (const ex of gExprs) {
+  for (const ex of exprs) {
     ex.dots = [];
     if (!ex.curves) continue;
     ex.curves.forEach((cv, ci) => {
@@ -3061,6 +3630,85 @@ function drawGraph() {
       g.fillText(`(${+x.toFixed(3)}, ${+y.toFixed(3)})`, sx(x) + 7, sy(y) - 5);
     }
   }
+}
+
+
+// ---------- graphs placed on the board ----------
+const GRAPH_BASE = [360, 240];
+const graphCompileCache = new WeakMap();
+function compiledFor(item) {
+  const key = JSON.stringify(item.exprs);
+  let c = graphCompileCache.get(item);
+  if (c && c.key === key) return c.exprs;
+  const exprs = item.exprs.map((e) => {
+    const ex = { src: e.src, color: e.color };
+    compileOne(ex);
+    return ex;
+  });
+  graphCompileCache.set(item, { key, exprs });
+  return exprs;
+}
+function drawGraphItem(c, item) {
+  const [bw, bh] = item.base || GRAPH_BASE;
+  const k = item.w / bw;
+  c.save();
+  c.translate(item.x, item.y);
+  c.scale(k, k);
+  c.beginPath();
+  if (c.roundRect) c.roundRect(0, 0, bw, bh, 12); else c.rect(0, 0, bw, bh);
+  c.save();
+  c.clip();
+  if (window.math) {
+    renderGraph(c, bw, bh, item.view, compiledFor(item));
+  } else {
+    c.fillStyle = '#fff';
+    c.fillRect(0, 0, bw, bh);
+    loadMath().then(() => requestRender());
+  }
+  c.restore();
+  c.strokeStyle = 'rgba(24,24,27,0.18)';
+  c.lineWidth = 1;
+  c.stroke();
+  c.restore();
+}
+
+let gLinked = null; // a board graph the panel is editing
+function syncLinkedGraph() {
+  if (!gLinked) return;
+  if (!board.items.includes(gLinked)) { setGraphLink(null); return; }
+  gLinked.view = { ...gView };
+  gLinked.exprs = gExprs.filter((e) => e.src.trim()).map((e) => ({ src: e.src, color: e.color }));
+  touch(gLinked);
+  scheduleSave();
+  requestRender();
+}
+function setGraphLink(item) {
+  gLinked = item;
+  $('#graphAddBoard').textContent = item ? 'On the board ✓ edits sync live' : 'Add to board';
+  $('#graphAddBoard').classList.toggle('linked', !!item);
+}
+function addGraphToBoard() {
+  const exprs = gExprs.filter((e) => e.src.trim() && !e.error);
+  if (!exprs.length) { toast('Add an equation first'); return; }
+  if (gLinked) return;
+  const [bw, bh] = GRAPH_BASE;
+  const w = bw / cam.z, h = bh / cam.z;
+  const [cx, cy] = toWorld(viewW / 2, viewH / 2);
+  checkpoint();
+  const item = {
+    t: 'graph', x: cx - w / 2, y: cy - h / 2, w, h, base: [bw, bh],
+    view: { ...gView }, exprs: exprs.map((e) => ({ src: e.src, color: e.color })),
+  };
+  board.items.push(item);
+  afterChange();
+  setGraphLink(item);
+  toast('Graph added ✨ move and resize it like anything else');
+}
+function openGraphForItem(item) {
+  gExprs = item.exprs.map((e) => ({ src: e.src, color: e.color }));
+  gView = { ...item.view };
+  setGraphLink(item);
+  openGraph();
 }
 
 function renderGraphList() {
@@ -3169,6 +3817,7 @@ function fitGraphTo(ex) {
 
 function closeGraph() {
   graphEl.classList.add('hidden');
+  if (typeof gLinked !== 'undefined' && gLinked) setGraphLink(null);
 }
 function setGraphPinned(on) {
   graphPinned = on;
@@ -3177,10 +3826,11 @@ function setGraphPinned(on) {
 }
 
 $('#graphBtn').addEventListener('click', () => {
-  if (graphEl.classList.contains('hidden')) openGraph();
+  if (graphEl.classList.contains('hidden')) { setGraphLink(null); openGraph(); }
   else closeGraph();
 });
 $('#graphClose').addEventListener('click', closeGraph);
+$('#graphAddBoard').addEventListener('click', addGraphToBoard);
 $('#graphPin').addEventListener('click', () => {
   setGraphPinned(!graphPinned);
   toast(graphPinned ? '📌 Pinned: the graph stays open while you draw' : 'Unpinned: it hides when you go back to the board');
