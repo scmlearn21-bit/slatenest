@@ -1,5 +1,6 @@
 // Slatenest AI math reader — Supabase Edge Function
 // Takes a PNG of handwriting (plus an optional handwriting reference sheet) and returns LaTeX.
+// mode: 'solve' instead returns step-by-step working: { problem, steps: [{ title, math, why }], answer }
 //
 // Secrets (Supabase dashboard → Edge Functions → Secrets), set ONE of:
 //   GEMINI_API_KEY     — free tier at https://aistudio.google.com/apikey
@@ -26,6 +27,16 @@ const REF_NOTE =
   'in its top-left corner and the person\'s handwritten version of it. Use it to read their handwriting.';
 
 type Img = { b64: string; mime: string };
+type Opts = { json?: boolean; maxTokens?: number; think?: string };
+
+const SOLVE_PROMPT =
+  'You are a patient math tutor. Solve the math problem ' +
+  '(given as LaTeX below, or handwritten in the LAST image). Show the working the way a good teacher writes it on a board: ' +
+  'small, clear steps, each one doing ONE thing. Reply with ONLY JSON in this shape: ' +
+  '{"problem":"<the problem in LaTeX>","steps":[{"title":"<3-6 word name of the move, e.g. Subtract 3 from both sides>",' +
+  '"math":"<the result of this step in LaTeX, no $ signs>","why":"<one short sentence explaining why, plain words, may use $...$ for tiny math>"}],' +
+  '"answer":"<final answer in LaTeX>"}. Use 2 to 10 steps. If it is not something to solve (just an expression), simplify or evaluate it instead. ' +
+  'If there is no math at all, reply {"error":"No math problem found"}.';
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...CORS, 'Content-Type': 'application/json' } });
@@ -54,12 +65,12 @@ const GEMINI_MODELS = [
 ];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function withGemini(images: Img[], key: string, prompt: string) {
+async function withGemini(images: Img[], key: string, prompt: string, opts: Opts = {}) {
   let lastErr: Error | null = null;
   for (const model of [...new Set(GEMINI_MODELS)]) {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        return await geminiOnce(model, images, key, prompt);
+        return await geminiOnce(model, images, key, prompt, opts);
       } catch (e) {
         lastErr = e as Error;
         const busy = (e as { status?: number }).status;
@@ -71,7 +82,7 @@ async function withGemini(images: Img[], key: string, prompt: string) {
   throw lastErr || new Error('Gemini is busy, try again in a moment');
 }
 
-async function geminiOnce(model: string, images: Img[], key: string, prompt: string) {
+async function geminiOnce(model: string, images: Img[], key: string, prompt: string, opts: Opts = {}) {
   const res = await fetch(
     `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
     {
@@ -86,9 +97,10 @@ async function geminiOnce(model: string, images: Img[], key: string, prompt: str
         }],
         generationConfig: {
           temperature: 0,
-          maxOutputTokens: 400,
+          maxOutputTokens: opts.maxTokens || 400,
           // reading handwriting doesn't need deep "thinking" — this is what makes it fast
-          thinkingConfig: { thinkingLevel: 'MINIMAL' },
+          thinkingConfig: { thinkingLevel: opts.think || 'MINIMAL' },
+          ...(opts.json ? { responseMimeType: 'application/json' } : {}),
         },
       }),
     },
@@ -105,14 +117,14 @@ async function geminiOnce(model: string, images: Img[], key: string, prompt: str
     .join('') || '';
 }
 
-async function withClaude(images: Img[], key: string, prompt: string) {
+async function withClaude(images: Img[], key: string, prompt: string, opts: Opts = {}) {
   const model = Deno.env.get('ANTHROPIC_MODEL') || 'claude-haiku-5-5';
   const res = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' },
     body: JSON.stringify({
       model,
-      max_tokens: 400,
+      max_tokens: opts.maxTokens || 400,
       messages: [{
         role: 'user',
         content: [
@@ -132,7 +144,8 @@ Deno.serve(async (req) => {
   if (req.method !== 'POST') return json({ error: 'POST only' }, 405);
 
   try {
-    const { image, mode, reference } = await req.json();
+    const { image, mode, reference, latex: givenLatex } = await req.json();
+    if (mode === 'solve') return await solve(image, givenLatex);
     const main = parseDataUrl(image);
     if (!main) return json({ error: 'Send { image: "data:image/png;base64,..." }' }, 400);
     if (main.b64.length > 4_000_000) return json({ error: 'Image too big' }, 413);
@@ -157,3 +170,28 @@ Deno.serve(async (req) => {
     return json({ error: e instanceof Error ? e.message : String(e) }, 500);
   }
 });
+
+async function solve(image: unknown, latex: unknown) {
+  const img = parseDataUrl(image);
+  const tex = typeof latex === 'string' ? latex.slice(0, 2000) : '';
+  if (!img && !tex) return json({ error: 'Send { mode: "solve", latex } or an image' }, 400);
+  if (img && img.b64.length > 4_000_000) return json({ error: 'Image too big' }, 413);
+  const prompt = SOLVE_PROMPT + (tex ? '\n\nProblem (LaTeX): ' + tex : '');
+  const images = img && !tex ? [img] : [];
+  const opts: Opts = { json: true, maxTokens: 4000, think: 'LOW' };
+  const gemini = Deno.env.get('GEMINI_API_KEY');
+  const claude = Deno.env.get('ANTHROPIC_API_KEY');
+  let raw = '';
+  if (gemini) raw = await withGemini(images, gemini, prompt, opts);
+  else if (claude) raw = await withClaude(images, claude, prompt, opts);
+  else return json({ error: 'No AI key set on the server' }, 500);
+  const m = raw.match(/\{[\s\S]*\}/);
+  let out: { problem?: string; steps?: { title?: string; math?: string; why?: string }[]; answer?: string; error?: string } = {};
+  try { out = JSON.parse(m ? m[0] : raw); } catch { return json({ error: 'Couldn’t work that one out, try again' }, 502); }
+  if (out.error) return json({ error: out.error }, 422);
+  const steps = (out.steps || []).slice(0, 14).map((st) => ({
+    title: String(st.title || '').slice(0, 120), math: clean(String(st.math || '')), why: String(st.why || '').slice(0, 400),
+  }));
+  if (!steps.length) return json({ error: 'Couldn’t work that one out, try again' }, 422);
+  return json({ problem: clean(String(out.problem || tex)), steps, answer: clean(String(out.answer || '')) });
+}

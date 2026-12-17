@@ -1675,6 +1675,7 @@ function drawSelection() {
     $('#selGraphBtn span').textContent = only && only.t === 'graph' ? 'Edit graph' : 'Graph';
     $('#sel3dBtn').classList.toggle('hidden', !selectedFor3D());
     updateDimsEditor(only && only.t === 'solid' ? only : null);
+    $('#selSolveBtn').classList.toggle('hidden', !solvable());
     const physBtn = $('#selPhysBtn');
     physBtn.classList.toggle('hidden', !(only && only.t === 'shape'));
     if (only && only.t === 'shape') physBtn.querySelector('span').textContent = physRole(only) === 'free' ? 'Falls' : 'Pinned';
@@ -1688,6 +1689,123 @@ function drawSelection() {
     menu.classList.add('hidden');
   }
 }
+/* ---------- step-by-step solver ---------- */
+function solvable() {
+  const sel = [...state.selection];
+  if (!sel.length) return false;
+  if (sel.some((it) => it.t === 'math')) return sel.every((it) => it.t === 'math' || it.t === 'ink');
+  return sel.every((it) => it.t === 'ink') && sel.length <= 60;
+}
+let solveRun = 0;
+const solvePanel = $('#solvePanel');
+async function texInto(el, latex, px = 9) {
+  el.textContent = '';
+  if (!latex) return;
+  const MJ = await loadMathJax();
+  if (!MJ) { el.textContent = latex; return; }
+  try {
+    const { svg, wEx, hEx } = texToSvg(MJ, latex);
+    const node = svg.cloneNode(true);
+    node.style.width = wEx * px + 'px';
+    node.style.height = hEx * px + 'px';
+    el.appendChild(node);
+  } catch { el.textContent = latex; }
+}
+// "why" text may hold tiny $math$
+function richInto(el, text) {
+  el.textContent = '';
+  String(text || '').split(/(\$[^$]+\$)/).forEach((part) => {
+    if (/^\$[^$]+\$$/.test(part)) {
+      const span = document.createElement('span');
+      span.style.display = 'inline-block';
+      span.style.verticalAlign = 'middle';
+      el.appendChild(span);
+      texInto(span, part.slice(1, -1), 7);
+    } else el.appendChild(document.createTextNode(part));
+  });
+}
+async function openSolver() {
+  const sel = [...state.selection];
+  if (!sel.length) return;
+  const run = ++solveRun;
+  closeHistoryIfOpen();
+  solvePanel.classList.remove('hidden');
+  const steps = $('#solveSteps');
+  const prob = $('#solveProblem');
+  $('#solveNext').disabled = $('#solveAll').disabled = true;
+  steps.innerHTML = '<div class="solve-msg"><div class="solve-spin"></div>Working it out…</div>';
+  const maths = sel.filter((it) => it.t === 'math');
+  const inks = sel.filter((it) => it.t === 'ink');
+  const body = { mode: 'solve' };
+  if (maths.length && !inks.length) {
+    maths.sort((a, b) => a.y - b.y || a.x - b.x);
+    body.latex = maths.map((m) => m.latex).join(' \\\\ ');
+    texInto(prob, body.latex);
+  } else {
+    body.image = rasterizeStrokes(sel.filter((it) => it.t === 'ink' || it.t === 'math'));
+    prob.innerHTML = '';
+    const img = new Image();
+    img.src = body.image;
+    img.style.maxWidth = '100%';
+    img.style.maxHeight = '90px';
+    prob.appendChild(img);
+  }
+  const res = await callMathFn(body);
+  if (run !== solveRun) return;
+  if (res.error) {
+    steps.innerHTML = '';
+    const m = document.createElement('div');
+    m.className = 'solve-msg err';
+    m.textContent = /POST only|Send \{|image:/i.test(res.error) ? 'The AI needs an update: redeploy the read-math function from the repo' : res.error;
+    steps.appendChild(m);
+    return;
+  }
+  if (res.problem) texInto(prob, res.problem);
+  steps.innerHTML = '';
+  const all = [...res.steps.map((st) => ({ ...st })), ...(res.answer ? [{ title: 'Answer', math: res.answer, why: '', answer: true }] : [])];
+  all.forEach((st, i) => {
+    const card = document.createElement('div');
+    card.className = 'solve-step locked' + (st.answer ? ' answer' : '');
+    card.innerHTML = '<span class="n"></span><div class="t"></div><div class="m"></div><div class="w"></div>';
+    card.querySelector('.n').textContent = st.answer ? '✓' : i + 1;
+    card.querySelector('.t').textContent = st.title;
+    texInto(card.querySelector('.m'), st.math);
+    richInto(card.querySelector('.w'), st.why);
+    card.addEventListener('click', () => revealUpTo(i));
+    steps.appendChild(card);
+  });
+  $('#solveNext').disabled = $('#solveAll').disabled = false;
+  syncSolveButtons();
+}
+function revealUpTo(i) {
+  [...$('#solveSteps').children].forEach((c, j) => {
+    if (j <= i && c.classList.contains('locked')) {
+      c.classList.remove('locked');
+      c.classList.add('reveal');
+      if (j === i) c.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  });
+  syncSolveButtons();
+}
+function syncSolveButtons() {
+  const cards = [...$('#solveSteps').querySelectorAll('.solve-step')];
+  const next = cards.findIndex((c) => c.classList.contains('locked'));
+  $('#solveNext').disabled = $('#solveAll').disabled = next < 0;
+  $('#solveNext').textContent = next < 0 ? 'Done ✓' : cards[next].classList.contains('answer') ? 'Show answer' : 'Next step';
+}
+$('#solveNext').addEventListener('click', () => {
+  const cards = [...$('#solveSteps').querySelectorAll('.solve-step')];
+  const next = cards.findIndex((c) => c.classList.contains('locked'));
+  if (next >= 0) revealUpTo(next);
+});
+$('#solveAll').addEventListener('click', () => revealUpTo(1e9));
+$('#solveClose').addEventListener('click', () => { solveRun++; solvePanel.classList.add('hidden'); });
+$('#selSolveBtn').addEventListener('click', openSolver);
+function closeHistoryIfOpen() {
+  const h = $('#history');
+  if (h && !h.classList.contains('hidden')) $('#histClose').click();
+}
+
 // type exact sizes for a selected 3D solid (1 grid square = 1 unit)
 const DIM_FIELDS = {
   cube: [['L', 'w'], ['W', 'd'], ['H', 'h']],
@@ -3493,6 +3611,23 @@ function rasterizeStrokes(items) {
 const DEFAULT_MATH_URL = 'https://eocxwmapxzpodifcbndz.supabase.co/functions/v1/read-math';
 const DEFAULT_MATH_KEY = 'sb_publishable_0G45RuhkTt8U9r2Ot3z_sg_17t1wC7L';
 
+async function callMathFn(payload) {
+  const custom = (prefs.mathUrl || '').trim();
+  const url = custom || DEFAULT_MATH_URL;
+  const key = custom ? (prefs.mathKey || '').trim() : DEFAULT_MATH_KEY;
+  try {
+    const headers = { 'Content-Type': 'application/json' };
+    if (key) { headers.Authorization = 'Bearer ' + key; headers.apikey = key; }
+    const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(payload) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.error) throw new Error(data.error || 'HTTP ' + res.status);
+    if (!Array.isArray(data.steps)) throw new Error('The AI needs an update: redeploy the read-math function from the repo');
+    return data;
+  } catch (e) {
+    return { error: e.message === 'Failed to fetch' ? 'Couldn’t reach the AI, check your internet' : e.message || String(e) };
+  }
+}
+
 async function readHandwriting(image, mode = 'lasso') {
   const custom = (prefs.mathUrl || '').trim();
   const url = custom || DEFAULT_MATH_URL;
@@ -4809,9 +4944,15 @@ function buildWorld() {
         if (body) Body.setPosition(body, { x: c[0], y: c[1] });
       }
       if (!body) continue;
+      if (free) {
+        // real moments of inertia so rolling follows a = g·sinθ / (1 + I/mr²)
+        if (it.kind === 'ellipse') Body.setInertia(body, 0.5 * body.mass * body.circleRadius ** 2);
+        else Body.setInertia(body, body.inertia / 4);
+        body.roundR = it.kind === 'ellipse' ? body.circleRadius : 0;
+      }
       body.friction = mu;
       body.frictionStatic = mu * 1.4;
-      body.frictionAir = 0.002;
+      body.frictionAir = 0;
       const p0 = { x: body.position.x, y: body.position.y };
       links.push({ item: it, body, free, local: it.pts.map((p) => [p[0] - p0.x, p[1] - p0.y]) });
       Composite.add(engine.world, body);
@@ -4837,7 +4978,12 @@ function buildWorld() {
     floor.isFloor = true;
     Composite.add(engine.world, floor);
   }
-  return { engine, links };
+  for (const l of links) l.y0 = l.body.position.y;
+  // height is measured from the lowest ground (floor, ramps, your lines)
+  let groundY = -Infinity;
+  for (const bd of Composite.allBodies(engine.world)) if (bd.isStatic) groundY = Math.max(groundY, bd.bounds.min.y);
+  if (!isFinite(groundY)) groundY = Math.max(...links.map((l) => l.body.bounds.max.y));
+  return { engine, links, E0: null, groundY };
 }
 
 function setGravity() {
@@ -4860,7 +5006,7 @@ async function startSim() {
   state.selection.clear();
   sim = {
     saved: board.items.map((it) => (it.t === 'shape' ? { it, pts: JSON.parse(JSON.stringify(it.pts)) } : null)).filter(Boolean),
-    running: true, speed: 1, g: 'earth', mu: 0.3, forces: true, floor: true, grab: null, last: performance.now(), time: 0,
+    running: true, speed: 1, g: 'earth', mu: 0.3, forces: true, data: true, floor: true, grab: null, last: performance.now(), time: 0,
   };
   Object.assign(sim, buildWorld());
   setGravity();
@@ -4899,7 +5045,7 @@ function stopSim(keep = false) {
 function resetSim() {
   if (!sim) return;
   restoreSimShapes();
-  const keep = { running: sim.running, speed: sim.speed, g: sim.g, mu: sim.mu, forces: sim.forces, floor: sim.floor, saved: sim.saved };
+  const keep = { running: sim.running, speed: sim.speed, g: sim.g, mu: sim.mu, forces: sim.forces, data: sim.data, floor: sim.floor, saved: sim.saved };
   Object.assign(sim, buildWorld(), keep, { grab: null, time: 0 });
   setGravity();
   requestRender();
@@ -4997,11 +5143,117 @@ function drawSimOverlay(c) {
         if (dir && fMag > 0.02) arrow(c, sx, sy, t.x * dir * ARROW * fMag, t.y * dir * ARROW * fMag, '#6a994e', 'f');
       }
     }
+    // spin marker so you can SEE it roll
+    if (b.roundR) {
+      const r = b.roundR * cam.z, a = b.angle;
+      c.save();
+      c.strokeStyle = 'rgba(28,38,84,0.55)';
+      c.lineWidth = 1.6;
+      c.beginPath();
+      for (const k of [0, Math.PI / 2, Math.PI, Math.PI * 1.5]) { c.moveTo(cx, cy); c.lineTo(cx + Math.cos(a + k) * r * 0.86, cy + Math.sin(a + k) * r * 0.86); }
+      c.stroke();
+      c.fillStyle = '#4d8ef6';
+      c.beginPath(); c.arc(cx + Math.cos(a) * r * 0.86, cy + Math.sin(a) * r * 0.86, Math.max(3, r * 0.09), 0, Math.PI * 2); c.fill();
+      c.restore();
+    }
     const [, topY] = toScreen(b.position.x, b.bounds.min.y);
-    measureLabel(c, cx, topY - 22, `v = ${v.toFixed(1)} m/s`);
+    if (!sim.data) {
+      measureLabel(c, cx, topY - 22, `v = ${v.toFixed(1)} m/s`);
+      continue;
+    }
+    const k = physOf(l, g);
+    const lines = [`v = ${k.v.toFixed(2)} m/s   ω = ${k.w.toFixed(2)} rad/s`];
+    if (b.roundR) {
+      if (k.touching && k.v > 0.05) {
+        lines.push(k.slip < 0.06 ? `rolling without slipping · v = ωr (${(k.w * k.r).toFixed(2)})` : `slipping · v ≠ ωr (ωr = ${(k.w * k.r).toFixed(2)})`);
+      }
+      if (k.touching && k.slope > 0.03) {
+        const s = Math.sin(k.slope);
+        const rollA = (g * s) / 1.5; // solid disk: I = ½mr²
+        lines.push(`a(roll) = g·sinθ/(1 + I/mr²) = ${rollA.toFixed(2)} m/s²   θ = ${(k.slope * 180 / Math.PI).toFixed(0)}°`);
+        lines.push(`needs μ ≥ tanθ/3 = ${(Math.tan(k.slope) / 3).toFixed(2)} to roll (μ = ${sim.mu.toFixed(2)})`);
+      }
+    }
+    lines.push(`p = ${(k.m * k.v).toFixed(2)} kg·m/s   L = Iω = ${(k.I * k.w).toFixed(2)}`);
+    lines.forEach((t, i) => measureLabel(c, cx, topY - 22 - (lines.length - 1 - i) * 19, t));
   }
   // time
   measureLabel(c, viewW / 2, 96, `t = ${sim.time.toFixed(1)} s`, true);
+  if (sim.data) drawEnergyBar(c, g);
+}
+
+// kinematics + dynamics of one body, in SI (1 grid square = 1 m, 1 kg per m² of shape)
+function physOf(l, g) {
+  const b = l.body;
+  const PER_S = 1000 / 16.67;
+  const m = b.area / (PX_PER_M * PX_PER_M);
+  const I = (b.inertia / b.mass) * m / (PX_PER_M * PX_PER_M);
+  const vx = (b.velocity.x * PER_S) / PX_PER_M, vy = (b.velocity.y * PER_S) / PX_PER_M;
+  const v = Math.hypot(vx, vy);
+  const w = Math.abs(b.angularVelocity * PER_S);
+  const r = b.roundR / PX_PER_M;
+  const h = Math.max(0, (sim.groundY - b.bounds.max.y) / PX_PER_M);
+  // the surface it's sitting on
+  let touching = false, slope = 0;
+  for (const pair of sim.engine.pairs.list) {
+    if (!pair.isActive) continue;
+    const mine = pair.bodyA === b || pair.bodyB === b || pair.bodyA.parent === b || pair.bodyB.parent === b;
+    if (!mine) continue;
+    const n = pair.collision.normal;
+    const up = Math.abs(n.y);
+    if (up < 0.2) continue;
+    touching = true;
+    slope = Math.max(slope, Math.acos(Math.min(1, up)));
+  }
+  const slip = r ? Math.abs(v - w * r) / Math.max(v, 0.3) : 0;
+  return { m, I, v, w, r, h, touching, slope, slip, KEt: 0.5 * m * v * v, KEr: 0.5 * I * w * w, U: m * g * h };
+}
+
+// energy bookkeeping: K(translational) + K(rotational) + U = E₀ − heat
+function drawEnergyBar(c, g) {
+  const free = sim.links.filter((l) => l.free);
+  if (!free.length) return;
+  let Kt = 0, Kr = 0, U = 0;
+  for (const l of free) { const k = physOf(l, g); Kt += k.KEt; Kr += k.KEr; U += k.U; }
+  // U is measured from the start, so E₀ = starting K = 0 when dropped from rest
+  const E = Kt + Kr + U;
+  if (sim.E0 == null || sim.time < 0.05) sim.E0 = E;
+  if (sim.grab) sim.E0 = Math.max(sim.E0, E); // your hand adds energy
+  const lost = Math.max(0, sim.E0 - E);
+  const parts = [
+    ['K trans', Kt, '#4d8ef6'],
+    ['K rot', Kr, '#2a9d8f'],
+    ['U = mgh', U, '#e9a23b'],
+    ['lost (friction, bumps)', lost, '#b8b8c2'],
+  ];
+  const total = parts.reduce((s, p) => s + Math.max(0, p[1]), 0) || 1;
+  c.save();
+  c.font = `500 10.5px ${getComputedStyle(document.body).fontFamily}`;
+  const legendW = parts.reduce((s, [name, val]) => s + c.measureText(`${name} ${Math.max(0, val).toFixed(1)} J`).width + 20, -10);
+  const W = Math.min(Math.max(360, legendW), viewW - 40), H = 10, x0 = (viewW - W) / 2, y0 = 118;
+  c.fillStyle = 'rgba(255,255,255,0.92)';
+  c.strokeStyle = 'rgba(0,0,0,0.06)';
+  const pad = 10;
+  c.beginPath(); c.roundRect(x0 - pad, y0 - pad, W + pad * 2, H + 40, 12); c.fill(); c.stroke();
+  let x = x0;
+  for (const [, val, col] of parts) {
+    const w = (Math.max(0, val) / total) * W;
+    c.fillStyle = col;
+    c.fillRect(x, y0, w, H);
+    x += w;
+  }
+  c.font = `500 10.5px ${getComputedStyle(document.body).fontFamily}`;
+  c.textBaseline = 'top';
+  let lx = x0;
+  for (const [name, val, col] of parts) {
+    c.fillStyle = col;
+    c.fillRect(lx, y0 + H + 9, 7, 7);
+    c.fillStyle = '#3f3f46';
+    const t = `${name} ${Math.max(0, val).toFixed(1)} J`;
+    c.fillText(t, lx + 10, y0 + H + 7);
+    lx += c.measureText(t).width + 20;
+  }
+  c.restore();
 }
 
 // ---------- grabbing objects while it runs ----------
@@ -5046,6 +5298,7 @@ function syncSimBar() {
     : '<svg viewBox="0 0 24 24"><path d="M7 5l12 7-12 7z"/></svg>';
   $('#simPlay').title = sim.running ? 'Pause' : 'Play';
   $('#simForces').classList.toggle('on', sim.forces);
+  $('#simData').classList.toggle('on', sim.data);
   $('#simFloor').classList.toggle('on', sim.floor);
   $('#simGravity').value = sim.g;
   $('#simMu').value = sim.mu;
@@ -5055,6 +5308,7 @@ function syncSimBar() {
 $('#simPlay').addEventListener('click', () => { sim.running = !sim.running; syncSimBar(); });
 $('#simReset').addEventListener('click', () => { resetSim(); syncSimBar(); });
 $('#simForces').addEventListener('click', () => { sim.forces = !sim.forces; syncSimBar(); });
+$('#simData').addEventListener('click', () => { sim.data = !sim.data; syncSimBar(); });
 $('#simFloor').addEventListener('click', () => { sim.floor = !sim.floor; resetSim(); syncSimBar(); });
 $('#simSpeed').addEventListener('click', () => {
   sim.speed = sim.speed === 1 ? 0.25 : sim.speed === 0.25 ? 0.5 : 1;

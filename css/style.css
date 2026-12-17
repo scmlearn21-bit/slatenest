@@ -1189,3 +1189,26 @@ img.app-icon { box-shadow: none; }
 .sel-dims input { width: 46px; height: 30px; border: 0; border-radius: 8px; background: rgba(28, 38, 84, 0.06); text-align: center; font: 600 13px/1 inherit; font-family: inherit; color: var(--brand); -moz-appearance: textfield; }
 .sel-dims input::-webkit-outer-spin-button, .sel-dims input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
 .sel-dims input:focus { outline: 2px solid var(--brand-blue); outline-offset: 0; background: #fff; }
+
+/* ---------- step-by-step solver ---------- */
+#solvePanel { top: 84px; right: 14px; bottom: 96px; width: 340px; max-width: calc(100vw - 28px); padding: 12px; display: flex; flex-direction: column; gap: 10px; z-index: 14; border-radius: 22px; }
+.solve-problem { padding: 14px 12px; border-radius: 14px; background: rgba(28, 38, 84, 0.05); display: grid; place-items: center; min-height: 52px; overflow-x: auto; }
+.solve-problem svg, .solve-step svg { max-width: 100%; }
+#solveSteps { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 2px; }
+.solve-step { position: relative; border: 1px solid rgba(0, 0, 0, 0.07); border-radius: 14px; padding: 10px 12px 10px 40px; background: #fff; cursor: pointer; transition: border-color .2s; }
+.solve-step .n { position: absolute; left: 10px; top: 10px; width: 22px; height: 22px; border-radius: 50%; background: var(--brand); color: #fff; font-size: 12px; font-weight: 700; display: grid; place-items: center; }
+.solve-step .t { font-size: 13.5px; font-weight: 600; color: var(--brand); }
+.solve-step .m { margin: 8px 0 4px; overflow-x: auto; }
+.solve-step .w { font-size: 12.5px; color: var(--muted, #6b6b75); line-height: 1.4; }
+.solve-step.locked { background: rgba(28, 38, 84, 0.03); border-style: dashed; }
+.solve-step.locked .t, .solve-step.locked .m, .solve-step.locked .w { filter: blur(6px); opacity: .55; user-select: none; pointer-events: none; }
+.solve-step.locked::after { content: 'Tap to reveal'; position: absolute; inset: 0; display: grid; place-items: center; font-size: 12.5px; font-weight: 600; color: var(--brand); }
+.solve-step.reveal { animation: stepIn .35s ease; }
+.solve-step.answer { background: rgba(77, 142, 246, 0.08); border-color: rgba(77, 142, 246, 0.35); }
+.solve-step.answer .n { background: var(--brand-blue); }
+@keyframes stepIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.solve-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.solve-msg { padding: 18px 8px; text-align: center; color: var(--muted, #6b6b75); font-size: 13px; }
+.solve-msg.err { color: #c0392b; }
+.solve-spin { width: 22px; height: 22px; margin: 0 auto 8px; border-radius: 50%; border: 2.5px solid rgba(28,38,84,.15); border-top-color: var(--brand); animation: spin 0.8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
