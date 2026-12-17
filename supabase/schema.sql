@@ -66,3 +66,19 @@ revoke all on function public.slatenest_get_board (uuid) from public, anon;
 grant execute on function public.slatenest_get_board (uuid) to authenticated;
 revoke all on function public.slatenest_save_shared (uuid, jsonb) from public, anon;
 grant execute on function public.slatenest_save_shared (uuid, jsonb) to authenticated;
+
+-- Imported worksheets (PDF pages / images) for synced + shared boards.
+-- File names are random, so only people who have the board can find them.
+insert into storage.buckets (id, name, public)
+values ('slatenest-assets', 'slatenest-assets', true)
+on conflict (id) do nothing;
+
+drop policy if exists "slatenest assets upload" on storage.objects;
+create policy "slatenest assets upload" on storage.objects
+  for insert to authenticated
+  with check (bucket_id = 'slatenest-assets' and (storage.foldername(name))[1] = auth.uid()::text);
+
+drop policy if exists "slatenest assets update" on storage.objects;
+create policy "slatenest assets update" on storage.objects
+  for update to authenticated
+  using (bucket_id = 'slatenest-assets' and (storage.foldername(name))[1] = auth.uid()::text);

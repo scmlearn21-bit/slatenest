@@ -11,6 +11,13 @@ An infinite, Ziteboard-style whiteboard made for iPad + Apple Pencil (and finger
 - **Auto math**: in math mode, write an equation and pause, and it turns into clean math by itself
 - **Graphing calculator**: tap *Graph* on any equation (or the graph button in the toolbar). It's a floating panel you can drag, resize and 📌 pin so it stays open while you draw. It marks x-intercepts, and for equations like `x^2 = 4` it plots both sides and marks the solutions
 
+## v0.7
+- **Import worksheets:** PDF or photo (button in the toolbar, drag & drop, or paste). Pages sit under your ink; the eraser leaves them alone
+- **Step-by-step solver:** select a problem, tap Solve, uncover each step
+- **Real rolling physics:** spin markers, v = ωr check, rolling acceleration, energy bar (K trans / K rot / U / lost)
+- Type exact sizes for 3D shapes; shapes snap on lift by default
+- pdf.js (Apache-2.0) vendored in `js/vendor/pdfjs`
+
 ## v0.6: 3D, physics, accounts & live collab
 
 - **3D shapes**: cube, pyramid, prism, cylinder, cone, sphere, textbook-style with dashed hidden edges. Select one and drag to spin it. V and SA show when it's selected. Turn any flat shape 3D from the selection menu

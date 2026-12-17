@@ -242,7 +242,7 @@ function rdp(pts, eps) {
    ========================================================= */
 const pathCache = new WeakMap();
 let boundsCache = new WeakMap();
-const isBoxItem = (item) => item.t === 'text' || item.t === 'math' || item.t === 'graph';
+const isBoxItem = (item) => item.t === 'text' || item.t === 'math' || item.t === 'graph' || item.t === 'image';
 function touch(item) {
   pathCache.delete(item);
   boundsCache.delete(item);
@@ -277,7 +277,7 @@ function itemBounds(item) {
   } else if (item.t === 'math') {
     const [w, h] = mathSize(item);
     b = { x0: item.x, y0: item.y, x1: item.x + w, y1: item.y + h };
-  } else if (item.t === 'graph') {
+  } else if (item.t === 'graph' || item.t === 'image') {
     b = { x0: item.x, y0: item.y, x1: item.x + item.w, y1: item.y + item.h };
   } else if (item.t === 'solid') {
     const s = solidBounds(item), pad = (item.size || 2) / 2;
@@ -425,6 +425,8 @@ function drawItem(c, item) {
     textLines(item).forEach((line, i) => c.fillText(line, item.x, item.y + i * item.size * 1.25));
   } else if (item.t === 'graph') {
     drawGraphItem(c, item);
+  } else if (item.t === 'image') {
+    drawImageItem(c, item);
   } else if (item.t === 'solid') {
     drawSolid(c, item);
   } else if (item.t === 'math') {
@@ -457,7 +459,8 @@ function hitItem(item, p, tol) {
 }
 
 function topItemAt(p, tol) {
-  for (let i = board.items.length - 1; i >= 0; i--) if (hitItem(board.items[i], p, tol)) return board.items[i];
+  for (let i = board.items.length - 1; i >= 0; i--) if (board.items[i].t !== 'image' && hitItem(board.items[i], p, tol)) return board.items[i];
+  for (let i = board.items.length - 1; i >= 0; i--) if (board.items[i].t === 'image' && hitItem(board.items[i], p, tol)) return board.items[i];
   return null;
 }
 
@@ -484,7 +487,7 @@ function scaleItem(item, ax, ay, s) {
   } else if (isBoxItem(item)) {
     item.x = ax + (item.x - ax) * s;
     item.y = ay + (item.y - ay) * s;
-    if (item.t === 'graph') { item.w *= s; item.h *= s; } else item.size *= s;
+    if (item.t === 'graph' || item.t === 'image') { item.w *= s; item.h *= s; } else item.size *= s;
   } else {
     for (const p of item.pts) {
       p[0] = ax + (p[0] - ax) * s;
@@ -523,6 +526,7 @@ function scribbleTargets(raw) {
   const sb = boundsOf(pts);
   const tol = 4 / cam.z;
   return board.items.filter((it) => {
+    if (it.t === 'image') return false;
     const b = itemBounds(it);
     const ix = Math.max(0, Math.min(b.x1, sb.x1) - Math.max(b.x0, sb.x0));
     const iy = Math.max(0, Math.min(b.y1, sb.y1) - Math.max(b.y0, sb.y0));
@@ -1548,9 +1552,10 @@ function render() {
     const b = itemBounds(it);
     return !(b.x1 < vx0 || b.x0 > vx1 || b.y1 < vy0 || b.y0 > vy1);
   };
-  // highlighter goes behind everything else
+  // worksheets at the bottom, then highlighter, then everything else
+  for (const it of board.items) if (it.t === 'image' && visible(it)) drawItem(ctx, it);
   for (const it of board.items) if (isHighlighter(it) && visible(it)) drawItem(ctx, it);
-  for (const it of board.items) if (!isHighlighter(it) && visible(it)) drawItem(ctx, it);
+  for (const it of board.items) if (!isHighlighter(it) && it.t !== 'image' && visible(it)) drawItem(ctx, it);
 
   if (live && live.solid) drawSolid(ctx, live.solid);
   if (live && !live.solid) {
@@ -1689,6 +1694,201 @@ function drawSelection() {
     menu.classList.add('hidden');
   }
 }
+/* ---------- import worksheets (PDF / images) ---------- */
+// image bytes live in IndexedDB (localStorage is too small); boards only keep a reference
+const ASSET_DB = 'slatenest-assets';
+let assetDbP = null;
+function assetDb() {
+  if (!assetDbP) assetDbP = new Promise((res, rej) => {
+    const r = indexedDB.open(ASSET_DB, 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('a');
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+  return assetDbP;
+}
+async function assetPut(id, blob) {
+  const d = await assetDb();
+  return new Promise((res, rej) => { const t = d.transaction('a', 'readwrite'); t.objectStore('a').put(blob, id); t.oncomplete = res; t.onerror = () => rej(t.error); });
+}
+async function assetGet(id) {
+  const d = await assetDb();
+  return new Promise((res) => { const r = d.transaction('a').objectStore('a').get(id); r.onsuccess = () => res(r.result || null); r.onerror = () => res(null); });
+}
+const imgCache = new Map(); // asset id -> { img, ready, failed }
+function loadAsset(item) {
+  let e = imgCache.get(item.asset);
+  if (e) return e;
+  e = { img: new Image(), ready: false, failed: false };
+  imgCache.set(item.asset, e);
+  (async () => {
+    let blob = await assetGet(item.asset).catch(() => null);
+    if (!blob && item.url) {
+      try {
+        const r = await fetch(item.url);
+        if (r.ok) { blob = await r.blob(); assetPut(item.asset, blob).catch(() => {}); }
+      } catch {}
+    }
+    if (!blob) { e.failed = true; requestRender(); return; }
+    e.img.onload = () => { e.ready = true; requestRender(); if (!$('#home').classList.contains('hidden')) renderHome(); };
+    e.img.onerror = () => { e.failed = true; requestRender(); };
+    e.img.src = URL.createObjectURL(blob);
+  })();
+  return e;
+}
+function drawImageItem(c, item) {
+  const e = loadAsset(item);
+  if (e.ready) {
+    c.drawImage(e.img, item.x, item.y, item.w, item.h);
+    // a soft edge so a white page still reads on white paper
+    c.strokeStyle = 'rgba(0,0,0,0.12)';
+    c.lineWidth = 1 / Math.max(cam.z, 0.2);
+    c.strokeRect(item.x, item.y, item.w, item.h);
+  } else {
+    c.fillStyle = 'rgba(28,38,84,0.05)';
+    c.fillRect(item.x, item.y, item.w, item.h);
+    c.fillStyle = 'rgba(28,38,84,0.45)';
+    c.font = `500 ${Math.max(12, item.w / 40)}px ${getComputedStyle(document.body).fontFamily}`;
+    c.textBaseline = 'middle';
+    c.textAlign = 'center';
+    c.fillText(e.failed ? 'Page not on this device yet' : 'Loading page…', item.x + item.w / 2, item.y + item.h / 2);
+    c.textAlign = 'left';
+  }
+}
+const canvasToBlob = (cv, q = 0.86) => new Promise((res) => cv.toBlob(res, 'image/jpeg', q));
+const PAGE_PX = 1700; // sharp enough to zoom into small print
+let pdfjsP = null;
+function loadPdfjs() {
+  if (!pdfjsP) pdfjsP = import('./vendor/pdfjs/pdf.min.mjs').then((m) => {
+    m.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdfjs/pdf.worker.min.mjs', import.meta.url).href;
+    return m;
+  });
+  return pdfjsP;
+}
+async function pdfPages(file) {
+  const pdfjs = await loadPdfjs();
+  const pdf = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
+  const out = [];
+  const n = Math.min(pdf.numPages, 40);
+  for (let i = 1; i <= n; i++) {
+    toast(`Importing page ${i} of ${n}…`);
+    const page = await pdf.getPage(i);
+    const v1 = page.getViewport({ scale: 1 });
+    const vp = page.getViewport({ scale: PAGE_PX / v1.width });
+    const cv = document.createElement('canvas');
+    cv.width = Math.round(vp.width);
+    cv.height = Math.round(vp.height);
+    const g = cv.getContext('2d');
+    g.fillStyle = '#fff';
+    g.fillRect(0, 0, cv.width, cv.height);
+    await page.render({ canvasContext: g, viewport: vp }).promise;
+    out.push({ blob: await canvasToBlob(cv), w: cv.width, h: cv.height });
+  }
+  if (pdf.numPages > n) toast(`Imported the first ${n} pages`);
+  return out;
+}
+async function imagePage(file) {
+  const bmp = await createImageBitmap(file);
+  const k = Math.min(1, 2400 / Math.max(bmp.width, bmp.height));
+  const cv = document.createElement('canvas');
+  cv.width = Math.round(bmp.width * k);
+  cv.height = Math.round(bmp.height * k);
+  const g = cv.getContext('2d');
+  g.fillStyle = '#fff';
+  g.fillRect(0, 0, cv.width, cv.height);
+  g.drawImage(bmp, 0, 0, cv.width, cv.height);
+  return { blob: await canvasToBlob(cv, 0.88), w: cv.width, h: cv.height };
+}
+async function importFiles(files) {
+  files = [...files].filter((f) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name) || f.type.startsWith('image/'));
+  if (!files.length) { toast('Pick a PDF or an image'); return; }
+  if (state.viewOnly) { toast('This board is view-only'); return; }
+  const pages = [];
+  try {
+    for (const f of files) {
+      if (f.type === 'application/pdf' || /\.pdf$/i.test(f.name)) pages.push(...(await pdfPages(f)));
+      else pages.push(await imagePage(f));
+    }
+  } catch (e) {
+    console.error(e);
+    toast('Couldn’t open that file');
+    return;
+  }
+  if (!pages.length) return;
+  checkpoint();
+  // a page is 24 grid squares wide; pages stack downward with a gap
+  const W = GRID * 24, GAP = GRID * 2;
+  const [cx, cy] = toWorld(viewW / 2, viewH / 2);
+  const top = cy - Math.min(viewH * 0.4 / cam.z, (W * pages[0].h) / pages[0].w / 2);
+  let y = Math.round(top / GRID) * GRID;
+  const x = Math.round((cx - W / 2) / GRID) * GRID;
+  const added = [];
+  for (const pg of pages) {
+    const asset = 'a_' + uid();
+    imgCache.delete(asset);
+    await assetPut(asset, pg.blob);
+    const h = (W * pg.h) / pg.w;
+    const item = { t: 'image', id: uid(), asset, x, y, w: W, h, color: 'ink' };
+    board.items.unshift(item); // under everything already drawn
+    added.push(item);
+    y += h + GAP;
+  }
+  afterChange();
+  // show the first page filling the screen
+  const first = added[0];
+  const z = Math.min((viewW - 140) / first.w, (viewH - 140) / first.h, 2);
+  cam.z = z;
+  cam.x = viewW / 2 - (first.x + first.w / 2) * z;
+  cam.y = 80 - first.y * z;
+  scheduleSave();
+  requestRender();
+  toast(added.length > 1 ? `Imported ${added.length} pages, draw away ✏️` : 'Imported, draw away ✏️');
+  uploadAssets(board);
+}
+// put page images in cloud storage so other devices + friends can see them
+async function uploadAssets(b) {
+  if (!me) return;
+  const s = await getSupa();
+  if (!s || !me) return;
+  let changed = false;
+  for (const it of b.items) {
+    if (it.t !== 'image' || it.url) continue;
+    const blob = await assetGet(it.asset).catch(() => null);
+    if (!blob) continue;
+    const path = `${me.id}/${it.asset}.jpg`;
+    const { error } = await s.storage.from('slatenest-assets').upload(path, blob, { contentType: 'image/jpeg', upsert: true });
+    if (error) { console.warn('asset upload', error.message); return; }
+    it.url = s.storage.from('slatenest-assets').getPublicUrl(path).data.publicUrl;
+    changed = true;
+  }
+  if (changed && b === board) afterChange();
+  else if (changed) queueCloudPush(b);
+}
+$('#importBtn').addEventListener('click', () => $('#importFile').click());
+$('#importFile').addEventListener('change', (e) => {
+  const files = [...e.target.files];
+  e.target.value = '';
+  if (files.length) importFiles(files);
+});
+// drag & drop and paste
+window.addEventListener('dragover', (e) => {
+  if (!$('#home').classList.contains('hidden') || ![...(e.dataTransfer?.types || [])].includes('Files')) return;
+  e.preventDefault();
+  document.body.classList.add('drop-over');
+});
+window.addEventListener('dragleave', (e) => { if (!e.relatedTarget) document.body.classList.remove('drop-over'); });
+window.addEventListener('drop', (e) => {
+  document.body.classList.remove('drop-over');
+  if (!$('#home').classList.contains('hidden') || !e.dataTransfer?.files?.length) return;
+  e.preventDefault();
+  importFiles(e.dataTransfer.files);
+});
+window.addEventListener('paste', (e) => {
+  if (!$('#home').classList.contains('hidden') || /INPUT|TEXTAREA/.test(document.activeElement?.tagName || '')) return;
+  const files = [...(e.clipboardData?.files || [])];
+  if (files.length) { e.preventDefault(); importFiles(files); }
+});
+
 /* ---------- step-by-step solver ---------- */
 function solvable() {
   const sel = [...state.selection];
@@ -2439,7 +2639,7 @@ function eraseAt(sp) {
   const wp = toWorld(sp[0], sp[1]);
   const tol = eraserRadius() / cam.z;
   for (let i = board.items.length - 1; i >= 0; i--) {
-    if (hitItem(board.items[i], wp, tol)) {
+    if (board.items[i].t !== 'image' && hitItem(board.items[i], wp, tol)) {
       if (!drag.removed) {
         checkpoint();
         drag.removed = true;
@@ -2932,7 +3132,8 @@ function thumbnail(b, w = 108, h = 80) {
     : { z, x: w / 2, y: h / 2 };
   drawBackground(g, w, h, camT, b.bg, b.paper, 0.5);
   g.setTransform(r * camT.z, 0, 0, r * camT.z, r * camT.x, r * camT.y);
-  for (const it of b.items) drawItem(g, it);
+  for (const it of b.items) if (it.t === 'image') drawItem(g, it);
+  for (const it of b.items) if (it.t !== 'image') drawItem(g, it);
   board = prevBoard;
   return c;
 }
@@ -5516,6 +5717,7 @@ async function pushBoard(b) {
   const s = await getSupa();
   if (!s || !me) return;
   if (!db.boards.includes(b)) return; // scratch / deleted
+  if (b.items.some((it) => it.t === 'image' && !it.url)) await uploadAssets(b);
   try {
     if (!b.cloudId) {
       const { data, error } = await s.from('slatenest_boards').insert({ name: b.name, data: boardData(b) }).select('id, owner, updated_at, link_access').single();
