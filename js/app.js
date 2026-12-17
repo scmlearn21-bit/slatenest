@@ -1161,7 +1161,7 @@ function drawMeasurements(c, it) {
 function drawAllMeasurements(c) {
   // 3D shapes: volume + surface area when selected (or when Area is on)
   for (const it of board.items) {
-    if (it.t === 'solid' && (state.selection.has(it) || measureOpts().area)) solidLabel(c, it);
+    if (it.t === 'solid' && measureOpts().area) solidLabel(c, it);
   }
   const M = measureOpts();
   if (!M.len && !M.ang && !M.area) return; // optional: nothing unless turned on
@@ -1674,6 +1674,7 @@ function drawSelection() {
     $('#selGraphBtn').classList.toggle('hidden', !(only && (only.t === 'math' || only.t === 'graph')));
     $('#selGraphBtn span').textContent = only && only.t === 'graph' ? 'Edit graph' : 'Graph';
     $('#sel3dBtn').classList.toggle('hidden', !selectedFor3D());
+    updateDimsEditor(only && only.t === 'solid' ? only : null);
     const physBtn = $('#selPhysBtn');
     physBtn.classList.toggle('hidden', !(only && only.t === 'shape'));
     if (only && only.t === 'shape') physBtn.querySelector('span').textContent = physRole(only) === 'free' ? 'Falls' : 'Pinned';
@@ -1687,6 +1688,62 @@ function drawSelection() {
     menu.classList.add('hidden');
   }
 }
+// type exact sizes for a selected 3D solid (1 grid square = 1 unit)
+const DIM_FIELDS = {
+  cube: [['L', 'w'], ['W', 'd'], ['H', 'h']],
+  pyramid: [['L', 'w'], ['W', 'd'], ['H', 'h']],
+  prism: [['B', 'w'], ['H', 'h'], ['L', 'd']],
+  cylinder: [['r', 'r'], ['H', 'h']],
+  cone: [['r', 'r'], ['H', 'h']],
+  sphere: [['r', 'r']],
+};
+let dimsFor = null;
+function updateDimsEditor(item) {
+  const box = $('#selDims');
+  if (!item || !DIM_FIELDS[item.kind]) {
+    box.classList.add('hidden');
+    dimsFor = null;
+    return;
+  }
+  box.classList.remove('hidden');
+  const key = item.kind + ':' + (item.id || '');
+  if (dimsFor && dimsFor.item === item && dimsFor.key === key) {
+    // refresh numbers (e.g. after a corner resize) unless you're typing
+    if (!box.contains(document.activeElement)) box.querySelectorAll('input').forEach((inp) => (inp.value = dimValue(item, inp.dataset.dim)));
+    return;
+  }
+  dimsFor = { item, key };
+  box.innerHTML = '';
+  for (const [label, dim] of DIM_FIELDS[item.kind]) {
+    const l = document.createElement('label');
+    l.title = { L: 'Length', W: 'Width', H: 'Height', B: 'Base', r: 'Radius' }[label];
+    const inp = document.createElement('input');
+    inp.type = 'number'; inp.inputMode = 'decimal'; inp.step = '0.5'; inp.min = '0.5';
+    inp.dataset.dim = dim;
+    inp.value = dimValue(item, dim);
+    inp.addEventListener('focus', () => { checkpoint(); inp.select(); });
+    inp.addEventListener('input', () => setDim(item, dim, parseFloat(inp.value)));
+    inp.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === 'Escape') inp.blur(); });
+    l.append(label, inp);
+    box.appendChild(l);
+  }
+}
+const roundDim = (v) => +(+v).toFixed(2);
+function dimValue(item, dim) {
+  return roundDim(dim === 'r' ? item.dims.w / 2 / GRID : item.dims[dim] / GRID);
+}
+function setDim(item, dim, val) {
+  if (!(val > 0) || val > 500) return;
+  const u = val * GRID;
+  if (dim === 'r') {
+    item.dims.w = item.dims.d = u * 2;
+    if (item.kind === 'sphere') item.dims.h = u * 2;
+  } else item.dims[dim] = u;
+  touch(item);
+  afterChange();
+  requestRender();
+}
+
 // which corner handle (0 TL, 1 TR, 2 BR, 3 BL) is under the pointer, or -1
 function onResizeHandle(sx, sy) {
   const r = selectionScreenRect();
