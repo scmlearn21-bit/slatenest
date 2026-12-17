@@ -1943,14 +1943,20 @@ function rasterizeStrokes(items) {
   return c.toDataURL('image/png');
 }
 
+// Slatenest's own reader (Supabase Edge Function). The publishable key is public by design.
+const DEFAULT_MATH_URL = 'https://eocxwmapxzpodifcbndz.supabase.co/functions/v1/read-math';
+const DEFAULT_MATH_KEY = 'sb_publishable_0G45RuhkTt8U9r2Ot3z_sg_17t1wC7L';
+
 async function readHandwriting(image) {
-  const url = (prefs.mathUrl || '').trim();
+  const custom = (prefs.mathUrl || '').trim();
+  const url = custom || DEFAULT_MATH_URL;
+  const key = custom ? (prefs.mathKey || '').trim() : DEFAULT_MATH_KEY;
   if (!url) return { error: 'nourl' };
   try {
     const headers = { 'Content-Type': 'application/json' };
-    if (prefs.mathKey) {
-      headers.Authorization = 'Bearer ' + prefs.mathKey;
-      headers.apikey = prefs.mathKey;
+    if (key) {
+      headers.Authorization = 'Bearer ' + key;
+      headers.apikey = key;
     }
     const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ image }) });
     const data = await res.json().catch(() => ({}));
