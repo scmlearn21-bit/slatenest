@@ -2391,7 +2391,7 @@ function armHold() {
       live.shape = gridSnapShape(shape);
       requestRender();
     }
-  }, 550);
+  }, board.snap === 'auto' ? 850 : 550); // a natural pause while writing shouldn't straighten a line
 }
 
 function moveDrag(e, events, sp) {
@@ -2533,8 +2533,9 @@ function endDrag() {
         const r = recognize(live.item.pts, true);
         const bb = boundsOf(live.item.pts);
         const size = Math.hypot(bb.x1 - bb.x0, bb.y1 - bb.y0) * cam.z;
-        if (r && size > 60) shape = gridSnapShape(r);
-        else if (!r && size > 110) {
+        // auto only perfects closed shapes; lines stay as you drew them (hold still to straighten)
+        if (r && r.closed && size > 60) shape = gridSnapShape(r);
+        else if ((!r || !r.closed) && size > 110) {
           // wobbly but big closed shapes (a hand-drawn circle) still count
           const loose = recognize(live.item.pts);
           if (loose && loose.closed) shape = gridSnapShape(loose);
