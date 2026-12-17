@@ -1903,6 +1903,7 @@ function applyBoardChrome() {
   document.body.style.background = PAPERS[board.paper].color;
   document.body.classList.toggle('dark-paper', dark);
   $('#mathTool').classList.toggle('hidden', !board.mathMode);
+  if (typeof warmLocalReader === 'function') warmLocalReader();
   if (!board.mathMode && state.tool === 'math') setTool('pen');
   if (!board.mathMode) closeMathPanel();
 }
@@ -2040,6 +2041,7 @@ $('#settingsBtn').addEventListener('click', () => {
   settingsForm.input.value = prefs.input;
   settingsForm.smoothing.value = prefs.smoothing;
   settingsForm.mathUrl.value = prefs.mathUrl;
+  settingsForm.reader.value = prefs.reader || 'hybrid';
   settingsForm.scribbleErase.checked = prefs.scribbleErase !== false;
   settingsForm.mathKey.value = prefs.mathKey;
   syncSmoothLabel();
@@ -2050,6 +2052,7 @@ settingsDialog.addEventListener('close', () => {
   prefs.input = settingsForm.input.value || 'auto';
   prefs.smoothing = parseFloat(settingsForm.smoothing.value);
   prefs.mathUrl = settingsForm.mathUrl.value.trim();
+  prefs.reader = settingsForm.reader.value || 'hybrid';
   prefs.scribbleErase = settingsForm.scribbleErase.checked;
   prefs.mathKey = settingsForm.mathKey.value.trim();
   savePrefs();
@@ -2536,21 +2539,51 @@ function setMathStatus(msg, err = false) {
 async function runReader() {
   const session = mathSession;
   if (!session || !session.strokes) return;
+  const mode = prefs.reader || 'hybrid';
   setMathStatus('Reading your handwriting…');
   $('#mpRetry').disabled = true;
-  const res = await readHandwriting(rasterizeStrokes(session.strokes));
-  if (mathSession !== session) return; // panel closed meanwhile
-  $('#mpRetry').disabled = false;
-  if (res.latex) {
-    mpLatex.value = res.latex;
-    setMathStatus('Check it, fix anything, then Convert ✨');
-  } else if (res.error === 'nourl') {
-    setMathStatus('Type the math below. To have it read your handwriting, add the AI math reader in Settings (👤).');
-    $('#mpRetry').classList.add('hidden');
-    mpLatex.focus();
-  } else {
-    setMathStatus('Couldn’t read it (' + res.error + '). Type it below or tap Read again.', true);
+  let typedByUser = false;
+  const onType = () => (typedByUser = true);
+  mpLatex.addEventListener('input', onType, { once: true });
+  const alive = () => mathSession === session;
+
+  // 1) instant on-device read
+  let local = null;
+  if (mode !== 'ai') {
+    local = await readLocal(session.strokes);
+    if (!alive()) return;
+    if (local && !typedByUser) {
+      mpLatex.value = local;
+      updateMathPreview();
+      setMathStatus(mode === 'local' ? 'Check it, fix anything, then Convert ✨' : 'Instant read ⚡ AI is double-checking…');
+    }
   }
+  // 2) AI read (the accurate one)
+  if (mode !== 'local') {
+    const res = await readHandwriting(rasterizeStrokes(session.strokes));
+    if (!alive()) return;
+    if (res.latex && !/^none$/i.test(res.latex.trim())) {
+      const ai = res.latex.trim();
+      if (!typedByUser) {
+        const changed = local && ai !== local;
+        mpLatex.value = ai;
+        setMathStatus(local ? (changed ? 'AI double-checked ✓ and fixed it' : 'AI double-checked ✓') : 'Check it, fix anything, then Convert ✨');
+      }
+    } else if (!local) {
+      if (res.error === 'nourl') {
+        setMathStatus('Type the math below.');
+        mpLatex.focus();
+      } else {
+        setMathStatus('Couldn’t read it' + (res.error ? ' (' + res.error + ')' : '') + '. Type it below or tap Read again.', true);
+      }
+    } else if (!typedByUser) {
+      setMathStatus('Instant read ⚡ (AI check unavailable). Fix anything, then Convert');
+    }
+  } else if (!local) {
+    setMathStatus('Couldn’t read it on this device. Type it below or tap Read again.', true);
+  }
+  mpLatex.removeEventListener('input', onType);
+  $('#mpRetry').disabled = false;
   updateMathPreview();
 }
 
@@ -2619,6 +2652,78 @@ $('#mpRetry').addEventListener('click', runReader);
 $('#mpClose').addEventListener('click', closeMathPanel);
 
 /* =========================================================
+   On-device math reader (ink-on / CoMER, runs in the browser)
+   ========================================================= */
+const LOCAL_MODEL_DIR = 'models/comer/';
+const ORT_DIST = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.24.2/dist/';
+let localReader = null;
+let localLoading = null;
+let localFailed = false;
+
+function loadLocalReader() {
+  if (localReader) return Promise.resolve(localReader);
+  if (localFailed) return Promise.resolve(null);
+  if (!localLoading) {
+    localLoading = (async () => {
+      try {
+        const ink = await import('./vendor/ink-on/core.js');
+        const ort = await import('onnxruntime-web');
+        // GitHub Pages can't enable multi-threading, so use 1 thread unless the page is isolated
+        ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 2) : 1;
+        ort.env.wasm.wasmPaths = ORT_DIST;
+        const vocab = await ink.loadVocab(LOCAL_MODEL_DIR + 'vocab.json');
+        const engine = new ink.InferenceEngine({
+          encoderUrl: LOCAL_MODEL_DIR + 'encoder_int8.onnx',
+          decoderUrl: LOCAL_MODEL_DIR + 'decoder_int8.onnx',
+          beamWidth: 3,
+          executionProvider: 'wasm',
+        });
+        await engine.init();
+        localReader = { ink, engine, vocab };
+        return localReader;
+      } catch (e) {
+        console.warn('On-device math reader unavailable:', e);
+        localFailed = true;
+        return null;
+      }
+    })();
+  }
+  return localLoading;
+}
+
+// strokes → LaTeX on this device (≈1s), or null
+async function readLocal(items) {
+  const r = await loadLocalReader();
+  if (!r) return null;
+  const inks = items.filter((it) => it.t === 'ink' && it.pts.length);
+  if (!inks.length) return null;
+  const bb = strokesBounds(inks);
+  // normalize so the writing is ~120px tall, matching the model's training data
+  const s = 120 / Math.max(bb.y1 - bb.y0, 1);
+  const strokes = inks.map((it) => ({
+    points: it.pts.map((p) => ({ x: (p[0] - bb.x0) * s + 10, y: (p[1] - bb.y0) * s + 10 })),
+    lineWidth: 3,
+  }));
+  try {
+    if (!r.ink.isStrokeMeaningful(strokes)) return null;
+    const res = await r.engine.recognize(r.ink.preprocessStrokes(strokes), r.vocab, 'auto');
+    const latex = (res.latex || '').trim();
+    return latex || null;
+  } catch (e) {
+    console.warn('On-device read failed:', e);
+    return null;
+  }
+}
+
+// warm the model up in the background when math mode is in use
+function warmLocalReader() {
+  if (!board.mathMode || prefs.reader === 'ai') return;
+  const go = () => loadLocalReader();
+  if ('requestIdleCallback' in window) requestIdleCallback(go, { timeout: 4000 });
+  else setTimeout(go, 1500);
+}
+
+/* =========================================================
    Auto math: pause after writing → handwriting becomes math
    ========================================================= */
 let pendingInk = [];
@@ -2649,30 +2754,14 @@ function queueAutoMath(item) {
   }, 1000);
 }
 
-async function autoConvert(group) {
-  group = group.filter((it) => board.items.includes(it));
-  if (!group.length) return;
-  const boardAtStart = board;
-  const bounds = strokesBounds(group);
-  autoBusy = { bounds };
-  requestRender();
-  const res = await readHandwriting(rasterizeStrokes(group), 'auto');
-  autoBusy = null;
-  requestRender();
-  if (board !== boardAtStart || !group.every((it) => board.items.includes(it))) return; // changed meanwhile
-  if (!res.latex) {
-    if (res.error && !autoConvert.warned) {
-      autoConvert.warned = true;
-      toast(res.error === 'nourl' ? 'Add the AI math reader in Settings to auto-convert' : 'Math reader unavailable (' + res.error + ')');
-    }
-    return;
-  }
-  const latex = res.latex.trim();
-  if (!latex || /^none$/i.test(latex)) return; // a drawing, not math
+async function isRenderable(latex) {
   const MJ = await loadMathJax();
-  if (MJ) {
-    try { texToSvg(MJ, latex); } catch { return; } // unreadable LaTeX → keep the ink
-  }
+  if (!MJ) return true;
+  try { texToSvg(MJ, latex); return true; } catch { return false; }
+}
+
+function placeMath(group, latex) {
+  const bounds = strokesBounds(group);
   checkpoint();
   const ink = group[0];
   const item = {
@@ -2686,7 +2775,70 @@ async function autoConvert(group) {
   item.y = (bounds.y0 + bounds.y1) / 2 - h / 2;
   touch(item);
   afterChange();
-  showMathChip(item);
+  return item;
+}
+
+async function autoConvert(group) {
+  group = group.filter((it) => board.items.includes(it));
+  if (!group.length) return;
+  const mode = prefs.reader || 'hybrid';
+  const boardAtStart = board;
+  const stillThere = () => board === boardAtStart && group.every((it) => board.items.includes(it));
+  autoBusy = { bounds: strokesBounds(group) };
+  requestRender();
+
+  // start the AI read right away (in parallel with the instant one)
+  const aiPromise = mode === 'local' ? null : readHandwriting(rasterizeStrokes(group), 'auto');
+
+  // 1) instant on-device read → convert immediately
+  let item = null;
+  if (mode !== 'ai') {
+    const local = await readLocal(group);
+    if (local && stillThere() && (await isRenderable(local)) && stillThere()) {
+      item = placeMath(group, local);
+      autoBusy = null;
+      requestRender();
+      showMathChip(item);
+    }
+  }
+  if (!aiPromise) {
+    autoBusy = null;
+    requestRender();
+    return;
+  }
+
+  // 2) AI double-check → fix the instant result, or undo it if it was a drawing
+  const res = await aiPromise;
+  autoBusy = null;
+  requestRender();
+  if (board !== boardAtStart) return;
+  const ai = res.latex ? res.latex.trim() : '';
+  if (!ai) {
+    if (!item && res.error && !autoConvert.warned) {
+      autoConvert.warned = true;
+      toast('Math reader unavailable (' + res.error + ')');
+    }
+    return;
+  }
+  if (item) {
+    if (!board.items.includes(item)) return; // user already deleted/changed it
+    if (/^none$/i.test(ai)) {
+      // it was a drawing after all → put the ink back
+      board.items = board.items.filter((it) => it !== item);
+      board.items.push(...group);
+      afterChange();
+      hideMathChip();
+      return;
+    }
+    if (ai !== item.latex && (await isRenderable(ai))) {
+      item.latex = ai;
+      touch(item);
+      afterChange();
+    }
+    return;
+  }
+  if (/^none$/i.test(ai) || !stillThere() || !(await isRenderable(ai)) || !stillThere()) return;
+  showMathChip(placeMath(group, ai));
 }
 
 const mathChip = $('#mathChip');

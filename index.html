@@ -184,6 +184,14 @@
         <small>Higher = steadier lines (helps with finger or mouse)</small>
       </label>
       <label class="toggle"><input type="checkbox" name="scribbleErase"><span>Scribble to erase <small class="toggle-sub">Scribble back and forth over something to delete it</small></span></label>
+      <div class="field">Math reader
+        <div class="seg" id="readerSeg">
+          <label><input type="radio" name="reader" value="hybrid"><span>Instant + AI check</span></label>
+          <label><input type="radio" name="reader" value="local"><span>Instant only</span></label>
+          <label><input type="radio" name="reader" value="ai"><span>AI only</span></label>
+        </div>
+        <small>Instant runs on your device (no internet needed after the first load). The AI double-checks it a moment later and fixes mistakes.</small>
+      </div>
       <div class="field">Your handwriting
         <button type="button" id="teachBtn" class="ghost small teach-btn">Teach Slatenest your handwriting</button>
         <small id="teachStatus">Write each number, letter and symbol once so it reads your math more accurately.</small>
@@ -290,6 +298,9 @@
 
   <div id="toast" class="hidden"></div>
 
+  <script type="importmap">
+    { "imports": { "onnxruntime-web": "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.24.2/dist/ort.wasm.bundle.min.mjs" } }
+  </script>
   <script type="module" src="js/app.js"></script>
 </body>
 </html>

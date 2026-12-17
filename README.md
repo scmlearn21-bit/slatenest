@@ -11,6 +11,14 @@ An infinite, Ziteboard-style whiteboard made for iPad + Apple Pencil (and finger
 - **Auto math**: in math mode, write an equation and pause, and it turns into clean math by itself
 - **Graphing calculator**: tap *Graph* on any equation (or the graph button in the toolbar). It's a floating panel you can drag, resize and 📌 pin so it stays open while you draw. It marks x-intercepts, and for equations like `x^2 = 4` it plots both sides and marks the solutions
 
+## v0.4: instant on-device math reading
+
+- Handwriting is read **right on your device** in about a second, with no internet after the first load (the ~7 MB model is cached)
+- **Instant + AI check** (default): converts instantly, then the AI double-checks and quietly fixes mistakes, or puts your ink back if it was a drawing
+- Settings → Math reader: *Instant + AI check*, *Instant only*, or *AI only*
+
+> ⚠️ The on-device model (CoMER via ink-on) was trained on CROHME, which is licensed for **non-commercial** use. Fine while Slatenest is free. Before charging, replace it with a model trained on commercially-licensed data (e.g. handwriting Slatenest collects with users' permission).
+
 ## v0.3
 
 - **Scribble to erase**: scribble back and forth over something to delete it (toggle in Settings)
@@ -75,5 +83,7 @@ It's a static site, so there's no build step.
 | + / − / 0 | Zoom in / out / 100% |
 
 ## Credits
+
+On-device math recognition by [ink-on](https://github.com/kimseungdae/ink-on) (Apache-2.0, © 2025 kimseungdae), running a quantized [CoMER](https://github.com/Green-Wood/CoMER) model with [ONNX Runtime Web](https://onnxruntime.ai) (MIT). Vendored files are in `js/vendor/ink-on/` and the model files in `models/comer/`.
 
 Stroke smoothing by [perfect-freehand](https://github.com/steveruizok/perfect-freehand) (MIT), calculator math by [math.js](https://mathjs.org) (Apache-2.0), math rendering by [MathJax](https://www.mathjax.org) (Apache-2.0).
