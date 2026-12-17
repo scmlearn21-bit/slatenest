@@ -78,7 +78,7 @@ function newBoard(opts = {}) {
     name: opts.name || 'Untitled board',
     bg: opts.bg || 'grid',
     paper: opts.paper || 'white',
-    snap: opts.snap || 'hold',
+    snap: opts.snap || 'auto',
     infinite: opts.infinite ?? true,
     gridSnap: opts.gridSnap ?? false,
     mathMode: opts.mathMode ?? true,
@@ -93,6 +93,12 @@ function newBoard(opts = {}) {
 
 let db = load(LS_BOARDS, null);
 if (!db || !Array.isArray(db.boards)) db = { boards: [], current: null };
+if (!prefs.snapAutoV1) {
+  // shapes now snap on lift by default (hold-to-snap was too hidden)
+  for (const b of db.boards) if (b.snap === 'hold') b.snap = 'auto';
+  prefs.snapAutoV1 = true;
+  savePrefs();
+}
 // an untouched starter board from older versions isn't a real board
 db.boards = db.boards.filter((b) => !(b.name === 'My first board' && !b.items.length));
 // until you open or create a board, the canvas uses a blank scratch board that isn't saved
@@ -2002,7 +2008,7 @@ function startDrag(e, sp) {
 function armHold() {
   if (!drag || drag.kind !== 'draw') return;
   clearTimeout(drag.holdTimer);
-  if (board.snap !== 'hold' || live.item.tool !== 'pen') return;
+  if (board.snap === 'off' || live.item.tool !== 'pen') return;
   drag.holdTimer = setTimeout(() => {
     if (!drag || drag.kind !== 'draw' || !live || live.shape) return;
     const shape = recognize(live.item.pts);
@@ -2151,7 +2157,13 @@ function endDrag() {
       if (!shape && board.snap === 'auto' && live.item.tool === 'pen' && live.item.pts.length > 10) {
         const r = recognize(live.item.pts, true);
         const bb = boundsOf(live.item.pts);
-        if (r && Math.hypot(bb.x1 - bb.x0, bb.y1 - bb.y0) * cam.z > 60) shape = gridSnapShape(r);
+        const size = Math.hypot(bb.x1 - bb.x0, bb.y1 - bb.y0) * cam.z;
+        if (r && size > 60) shape = gridSnapShape(r);
+        else if (!r && size > 110) {
+          // wobbly but big closed shapes (a hand-drawn circle) still count
+          const loose = recognize(live.item.pts);
+          if (loose && loose.closed) shape = gridSnapShape(loose);
+        }
       }
       if (shape) shape = snapShapeToBoard(shape);
       checkpoint();
@@ -2975,7 +2987,7 @@ function buildBoardChips() {
 
 function openBoardDialog(target) {
   editingBoard = target;
-  const src = target || { name: '', bg: 'grid', paper: 'white', snap: 'hold', infinite: true, gridSnap: false, mathMode: true, mathAuto: true, geoMarks: true };
+  const src = target || { name: '', bg: 'grid', paper: 'white', snap: 'auto', infinite: true, gridSnap: false, mathMode: true, mathAuto: true, geoMarks: true };
   draft = { bg: src.bg, paper: src.paper };
   $('#boardDialogTitle').textContent = target ? 'Board settings' : 'New board';
   $('#boardOkBtn').textContent = target ? 'Save' : 'Create';
@@ -2996,7 +3008,7 @@ boardDialog.addEventListener('close', () => {
     name: boardForm.name.value.trim() || 'Untitled board',
     bg: draft.bg,
     paper: draft.paper,
-    snap: boardForm.snap.value || 'hold',
+    snap: boardForm.snap.value || 'auto',
     infinite: boardForm.infinite.checked,
     gridSnap: boardForm.gridSnap.checked,
     mathMode: boardForm.mathMode.checked,
@@ -3731,6 +3743,7 @@ let autoBusy = null; // { bounds } while the reader works
 function queueAutoMath(item) {
   if (!board.mathMode || board.mathAuto === false) return;
   if (item.t !== 'ink' || isHighlighter(item)) return;
+  if (looksLikeShape(item)) return;
   // a stroke far away from the current group starts a new group
   if (pendingInk.length) {
     const g = strokesBounds(pendingInk);
@@ -3751,6 +3764,16 @@ function queueAutoMath(item) {
     autoConvert(group);
   }, 1000);
 }
+
+function looksLikeShape(item) {
+  const bb = boundsOf(item.pts);
+  if (Math.max(bb.x1 - bb.x0, bb.y1 - bb.y0) * cam.z < 90) return false;
+  const r = recognize(item.pts);
+  return !!(r && r.closed);
+}
+// a single big loop read as 0 / o is a circle, not math
+const isLoneLoop = (group, latex) => group.length === 1 && /^\s*(0|o|O|\\circ|\\bigcirc)\s*$/.test(latex) &&
+  Math.max(...(() => { const b = strokesBounds(group); return [b.x1 - b.x0, b.y1 - b.y0]; })()) * cam.z > 50;
 
 async function isRenderable(latex) {
   const MJ = await loadMathJax();
@@ -3792,7 +3815,7 @@ async function autoConvert(group) {
   let item = null;
   if (mode !== 'ai') {
     const local = await readLocal(group);
-    if (local && stillThere() && (await isRenderable(local)) && stillThere()) {
+    if (local && !isLoneLoop(group, local) && stillThere() && (await isRenderable(local)) && stillThere()) {
       item = placeMath(group, local);
       autoBusy = null;
       requestRender();
@@ -3835,7 +3858,7 @@ async function autoConvert(group) {
     }
     return;
   }
-  if (/^none$/i.test(ai) || !stillThere() || !(await isRenderable(ai)) || !stillThere()) return;
+  if (/^none$/i.test(ai) || isLoneLoop(group, ai) || !stillThere() || !(await isRenderable(ai)) || !stillThere()) return;
   showMathChip(placeMath(group, ai));
 }
 
