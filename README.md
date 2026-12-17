@@ -15,12 +15,26 @@ An infinite, Ziteboard-style whiteboard made for iPad + Apple Pencil (and finger
 - **Multiple boards**, each with its own settings
 - **Input modes** in Settings (Auto / Apple Pencil / Finger / Mouse). In Pencil mode only the Pencil draws, which gives you palm rejection
 - **Gestures**: two-finger tap = undo, three-finger tap = redo
+- **Math mode** (turn it on in board settings): circle handwritten math with the ∑ lasso, and AI reads it and turns it into clean math text. You can fix the LaTeX before converting. Tap converted math with ∑ or T to edit it
 
 Boards save in your browser (localStorage) for now.
 
+## Set up the AI math reader
+
+Math mode reads handwriting through a small Supabase Edge Function (`supabase/functions/read-math`), so your AI key never ends up in the website.
+
+1. Get a free **Gemini API key** at https://aistudio.google.com/apikey (or use an Anthropic key)
+2. Supabase dashboard → **Edge Functions → Deploy a new function → Via editor**. Name it `read-math` and paste in `supabase/functions/read-math/index.ts`
+3. Edge Functions → **Secrets** → add `GEMINI_API_KEY` (or `ANTHROPIC_API_KEY`)
+4. In Slatenest → 👤 Settings → **AI math reader**, paste
+   - the function URL: `https://YOUR-PROJECT.supabase.co/functions/v1/read-math`
+   - your project's anon / publishable key (Project Settings → API)
+
+If requests come back 401, open the function's settings and turn off **Verify JWT**.
+Without the reader, math mode still works. You just type the LaTeX yourself (quick buttons help).
+
 ## Coming next
 
-- Math mode: lasso handwriting → clean math (LaTeX)
 - Write → graph
 - Supabase accounts + sync
 - Drawing mode (layers, opacity, brushes), PDF import, sharing
@@ -37,6 +51,7 @@ It's a static site, so there's no build step.
 | Key | Action |
 | --- | --- |
 | P / H / E / V / T | Pen / Highlighter / Eraser / Select / Text |
+| M | Math lasso (when math mode is on) |
 | Space + drag | Pan |
 | Ctrl/⌘ + Z, Ctrl/⌘ + Shift + Z | Undo / redo |
 | Ctrl/⌘ + D | Duplicate selection |
@@ -45,4 +60,4 @@ It's a static site, so there's no build step.
 
 ## Credits
 
-Stroke smoothing by [perfect-freehand](https://github.com/steveruizok/perfect-freehand) (MIT), math by [math.js](https://mathjs.org) (Apache-2.0).
+Stroke smoothing by [perfect-freehand](https://github.com/steveruizok/perfect-freehand) (MIT), calculator math by [math.js](https://mathjs.org) (Apache-2.0), math rendering by [MathJax](https://www.mathjax.org) (Apache-2.0).

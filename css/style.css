@@ -456,6 +456,58 @@ dialog h2 { margin: 0; font-size: 20px; }
 #calcHistory button:hover { background: rgba(0, 0, 0, 0.04); }
 #calcHistory b { color: var(--text); }
 
+.toggle-sub { display: block; font-size: 12px; color: var(--muted); font-weight: 400; margin-top: 2px; }
+
+/* ---------- math panel ---------- */
+#mathPanel {
+  width: 320px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 12;
+}
+.mp-head { display: flex; justify-content: space-between; align-items: center; font-weight: 700; font-size: 14px; }
+.mp-status { font-size: 13px; color: var(--muted); }
+.mp-status.err { color: #d6304a; }
+.mp-status:empty { display: none; }
+.mp-preview {
+  min-height: 64px;
+  max-height: 180px;
+  overflow: auto;
+  display: grid;
+  place-items: center;
+  background: #fafafc;
+  border: 1px solid #e8e8ee;
+  border-radius: 12px;
+  padding: 10px;
+  font-size: 20px;
+}
+.mp-preview svg { stroke: none; fill: currentColor; stroke-width: 0; }
+.mp-preview .err { color: #d6304a; font-size: 13px; }
+.mp-preview .loading { color: var(--muted); font-size: 13px; }
+#mpLatex {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 14px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid #dcdce4;
+  outline: none;
+  resize: vertical;
+  user-select: text;
+  -webkit-user-select: text;
+}
+#mpLatex:focus { border-color: var(--accent); }
+.mp-quick { display: flex; flex-wrap: wrap; gap: 4px; }
+.mp-quick button {
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: #f2f2f6;
+  font-size: 13px;
+  min-width: 34px;
+}
+.mp-actions { display: flex; justify-content: flex-end; gap: 6px; }
+
 /* ---------- toast ---------- */
 #toast {
   position: fixed;

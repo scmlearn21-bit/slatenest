@@ -51,6 +51,9 @@
       <button class="tool" data-tool="text" title="Text (T)">
         <svg viewBox="0 0 24 24"><path d="M5 6V4h14v2M12 4v16M9 20h6"/></svg>
       </button>
+      <button class="tool hidden" data-tool="math" id="mathTool" title="Math lasso (M): circle handwriting to turn it into math">
+        <svg viewBox="0 0 24 24"><path d="M17 5H7l5 7-5 7h10"/></svg>
+      </button>
       <button class="tool" data-tool="hand" title="Pan (space)">
         <svg viewBox="0 0 24 24"><path d="M8 13V6a1.5 1.5 0 013 0v5M11 11V4.5a1.5 1.5 0 013 0V11M14 11V6a1.5 1.5 0 013 0v7c0 4-2.5 7-6 7s-5-2-6.5-4.5L3 12a1.5 1.5 0 012.5-1.5L8 13"/></svg>
       </button>
@@ -124,7 +127,7 @@
 
       <label class="toggle"><input type="checkbox" name="infinite"><span>Infinite zoom</span></label>
       <label class="toggle"><input type="checkbox" name="gridSnap"><span>Snap shapes to grid</span></label>
-      <label class="toggle disabled"><input type="checkbox" disabled><span>Math mode <em>coming soon</em></span></label>
+      <label class="toggle"><input type="checkbox" name="mathMode"><span>Math mode <small class="toggle-sub">Circle handwritten math with the ∑ lasso to turn it into clean math text</small></span></label>
 
       <div class="dialog-actions">
         <button value="cancel" class="ghost">Cancel</button>
@@ -150,6 +153,11 @@
         <input type="range" name="smoothing" min="0" max="1" step="0.05">
         <small>Higher = steadier lines (helps with finger or mouse)</small>
       </label>
+      <div class="field">AI math reader
+        <input type="text" name="mathUrl" placeholder="https://YOUR-PROJECT.supabase.co/functions/v1/read-math" autocomplete="off" spellcheck="false">
+        <input type="text" name="mathKey" placeholder="Supabase anon / publishable key" autocomplete="off" spellcheck="false">
+        <small>Reads your handwriting in math mode. Setup steps are in the README. Without it, you can still type the math yourself.</small>
+      </div>
       <div class="dialog-actions">
         <button value="ok" class="primary">Done</button>
       </div>
@@ -171,6 +179,22 @@
     <div id="calcKeys" class="calc-grid"></div>
     <button id="calcDrop" class="primary wide">Add answer to board</button>
     <div id="calcHistory"></div>
+  </div>
+
+  <!-- math panel -->
+  <div id="mathPanel" class="float hidden">
+    <div class="mp-head">
+      <span>∑ Math</span>
+      <button id="mpClose" class="pill">✕</button>
+    </div>
+    <div id="mpStatus" class="mp-status"></div>
+    <div id="mpPreview" class="mp-preview"></div>
+    <textarea id="mpLatex" rows="2" spellcheck="false" autocomplete="off" placeholder="LaTeX, e.g. \frac{a}{b} = x^2"></textarea>
+    <div id="mpQuick" class="mp-quick"></div>
+    <div class="mp-actions">
+      <button id="mpRetry" class="ghost">Read again</button>
+      <button id="mpApply" class="primary">Convert</button>
+    </div>
   </div>
 
   <div id="toast" class="hidden"></div>

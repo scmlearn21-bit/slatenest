@@ -48,7 +48,7 @@ function store(key, value) {
   }
 }
 
-const prefs = Object.assign({ input: 'auto', smoothing: 0.5, sawPen: false }, load(LS_PREFS, {}));
+const prefs = Object.assign({ input: 'auto', smoothing: 0.5, sawPen: false, mathUrl: '', mathKey: '' }, load(LS_PREFS, {}));
 const savePrefs = () => store(LS_PREFS, prefs);
 
 const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
@@ -62,6 +62,7 @@ function newBoard(opts = {}) {
     snap: opts.snap || 'hold',
     infinite: opts.infinite ?? true,
     gridSnap: opts.gridSnap ?? false,
+    mathMode: opts.mathMode ?? true,
     cam: { x: 0, y: 0, z: 1 },
     items: [],
     updated: Date.now(),
@@ -181,7 +182,8 @@ function rdp(pts, eps) {
    Items: ink | shape | text
    ========================================================= */
 const pathCache = new WeakMap();
-const boundsCache = new WeakMap();
+let boundsCache = new WeakMap();
+const isBoxItem = (item) => item.t === 'text' || item.t === 'math';
 function touch(item) {
   pathCache.delete(item);
   boundsCache.delete(item);
@@ -212,6 +214,9 @@ function itemBounds(item) {
   if (item.t === 'text') {
     const w = textWidth(item);
     const h = textLines(item).length * item.size * 1.25;
+    b = { x0: item.x, y0: item.y, x1: item.x + w, y1: item.y + h };
+  } else if (item.t === 'math') {
+    const [w, h] = mathSize(item);
     b = { x0: item.x, y0: item.y, x1: item.x + w, y1: item.y + h };
   } else {
     const r = item.t === 'ink' ? item.size : item.size / 2;
@@ -283,13 +288,27 @@ function drawItem(c, item) {
     c.textBaseline = 'top';
     c.font = `500 ${item.size}px ${getComputedStyle(document.body).fontFamily}`;
     textLines(item).forEach((line, i) => c.fillText(line, item.x, item.y + i * item.size * 1.25));
+  } else if (item.t === 'math') {
+    const m = mathImage(item.latex, color);
+    const [w, h] = mathSize(item);
+    if (m.ready) {
+      c.drawImage(m.img, item.x, item.y, w, h);
+    } else {
+      // placeholder while MathJax loads
+      c.fillStyle = color;
+      c.globalAlpha = 0.35;
+      c.textBaseline = 'top';
+      c.font = `italic ${item.size * 0.8}px ui-monospace, Menlo, monospace`;
+      c.fillText(item.latex, item.x, item.y, w);
+      c.globalAlpha = 1;
+    }
   }
 }
 
 function hitItem(item, p, tol) {
   const b = itemBounds(item);
   if (p[0] < b.x0 - tol || p[0] > b.x1 + tol || p[1] < b.y0 - tol || p[1] > b.y1 + tol) return false;
-  if (item.t === 'text') return true;
+  if (isBoxItem(item)) return true;
   const r = tol + (item.t === 'ink' ? item.size * 0.8 : item.size / 2);
   const pts = item.pts;
   if (pts.length === 1) return dist(p, pts[0]) <= r;
@@ -304,7 +323,7 @@ function topItemAt(p, tol) {
 }
 
 function translateItem(item, dx, dy) {
-  if (item.t === 'text') {
+  if (isBoxItem(item)) {
     item.x += dx;
     item.y += dy;
   } else {
@@ -316,7 +335,7 @@ function translateItem(item, dx, dy) {
   touch(item);
 }
 function scaleItem(item, ax, ay, s) {
-  if (item.t === 'text') {
+  if (isBoxItem(item)) {
     item.x = ax + (item.x - ax) * s;
     item.y = ay + (item.y - ay) * s;
     item.size *= s;
@@ -607,6 +626,29 @@ function render() {
     ctx.fillRect(Math.min(ax, bx), Math.min(ay, by), Math.abs(bx - ax), Math.abs(by - ay));
     ctx.strokeRect(Math.min(ax, bx) + 0.5, Math.min(ay, by) + 0.5, Math.abs(bx - ax), Math.abs(by - ay));
   }
+  if (drag && drag.kind === 'lasso' && drag.pts.length > 1) {
+    ctx.beginPath();
+    drag.pts.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])));
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(139,79,224,0.08)';
+    ctx.fill();
+    ctx.strokeStyle = '#8b4fe0';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([6, 5]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  if (mathSession && mathSession.bounds) {
+    const [ax, ay] = toScreen(mathSession.bounds.x0, mathSession.bounds.y0);
+    const [bx, by] = toScreen(mathSession.bounds.x1, mathSession.bounds.y1);
+    ctx.fillStyle = 'rgba(139,79,224,0.07)';
+    ctx.strokeStyle = '#8b4fe0';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([6, 5]);
+    ctx.fillRect(ax - 6, ay - 6, bx - ax + 12, by - ay + 12);
+    ctx.strokeRect(ax - 6, ay - 6, bx - ax + 12, by - ay + 12);
+    ctx.setLineDash([]);
+  }
   if (eraserCursor) {
     ctx.strokeStyle = isDarkPaper() ? 'rgba(255,255,255,0.6)' : 'rgba(0,0,0,0.4)';
     ctx.lineWidth = 1;
@@ -882,6 +924,7 @@ function pressureOf(e) {
 function startDrag(e, sp) {
   const wp = toWorld(sp[0], sp[1]);
   const tool = state.tool;
+  closeMathPanel();
 
   // Resize handle wins for any tool except eraser
   if (state.selection.size && tool !== 'eraser' && onResizeHandle(sp[0], sp[1])) {
@@ -928,7 +971,11 @@ function startDrag(e, sp) {
     }
   } else if (tool === 'text') {
     const hit = topItemAt(wp, 4 / cam.z);
-    drag = { kind: 'text', id: e.pointerId, at: wp, edit: hit && hit.t === 'text' ? hit : null };
+    drag = { kind: 'text', id: e.pointerId, at: wp, edit: hit && isBoxItem(hit) ? hit : null };
+  } else if (tool === 'math') {
+    state.selection.clear();
+    closeMathPanel();
+    drag = { kind: 'lasso', id: e.pointerId, pts: [sp] };
   }
   requestRender();
 }
@@ -996,6 +1043,10 @@ function moveDrag(e, events, sp) {
       drag.curScreen = sp;
       requestRender();
       break;
+    case 'lasso':
+      for (const ce of events) drag.pts.push([ce.clientX, ce.clientY]);
+      requestRender();
+      break;
   }
 }
 
@@ -1047,7 +1098,11 @@ function endDrag() {
       break;
     }
     case 'text':
-      openTextEditor(d.at, d.edit);
+      if (d.edit && d.edit.t === 'math') openMathPanel({ item: d.edit });
+      else openTextEditor(d.at, d.edit);
+      break;
+    case 'lasso':
+      finishLasso(d.pts);
       break;
     case 'pan':
       scheduleSave();
@@ -1173,6 +1228,7 @@ window.addEventListener('keydown', (e) => {
     canvas.style.cursor = 'grab';
   } else if (!mod) {
     const map = { p: 'pen', h: 'highlighter', e: 'eraser', v: 'select', t: 'text' };
+    if (board.mathMode) map.m = 'math';
     if (map[e.key.toLowerCase()]) setTool(map[e.key.toLowerCase()]);
     if (e.key === '=' || e.key === '+') zoomAt(viewW / 2, viewH / 2, cam.z * 1.25);
     if (e.key === '-') zoomAt(viewW / 2, viewH / 2, cam.z / 1.25);
@@ -1360,6 +1416,7 @@ function renderBoardList() {
 
 function switchBoard(id) {
   closeTextEditor();
+  closeMathPanel();
   store(LS_BOARDS, db);
   board = db.boards.find((b) => b.id === id) || db.boards[0];
   db.current = board.id;
@@ -1382,6 +1439,9 @@ function applyBoardChrome() {
   document.querySelector('meta[name="theme-color"]').content = PAPERS[board.paper].color;
   document.body.style.background = PAPERS[board.paper].color;
   document.body.classList.toggle('dark-paper', dark);
+  $('#mathTool').classList.toggle('hidden', !board.mathMode);
+  if (!board.mathMode && state.tool === 'math') setTool('pen');
+  if (!board.mathMode) closeMathPanel();
 }
 
 function openDrawer() {
@@ -1448,7 +1508,7 @@ function buildBoardChips() {
 
 function openBoardDialog(target) {
   editingBoard = target;
-  const src = target || { name: '', bg: 'grid', paper: 'white', snap: 'hold', infinite: true, gridSnap: false };
+  const src = target || { name: '', bg: 'grid', paper: 'white', snap: 'hold', infinite: true, gridSnap: false, mathMode: true };
   draft = { bg: src.bg, paper: src.paper };
   $('#boardDialogTitle').textContent = target ? 'Board settings' : 'New board';
   $('#boardOkBtn').textContent = target ? 'Save' : 'Create';
@@ -1456,6 +1516,7 @@ function openBoardDialog(target) {
   boardForm.snap.value = src.snap;
   boardForm.infinite.checked = src.infinite;
   boardForm.gridSnap.checked = src.gridSnap;
+  boardForm.mathMode.checked = !!src.mathMode;
   buildBoardChips();
   boardDialog.showModal();
 }
@@ -1469,6 +1530,7 @@ boardDialog.addEventListener('close', () => {
     snap: boardForm.snap.value || 'hold',
     infinite: boardForm.infinite.checked,
     gridSnap: boardForm.gridSnap.checked,
+    mathMode: boardForm.mathMode.checked,
   };
   if (editingBoard) {
     Object.assign(editingBoard, values);
@@ -1503,6 +1565,8 @@ function syncSmoothLabel() {
 $('#settingsBtn').addEventListener('click', () => {
   settingsForm.input.value = prefs.input;
   settingsForm.smoothing.value = prefs.smoothing;
+  settingsForm.mathUrl.value = prefs.mathUrl;
+  settingsForm.mathKey.value = prefs.mathKey;
   syncSmoothLabel();
   settingsDialog.showModal();
 });
@@ -1510,6 +1574,8 @@ settingsForm.smoothing.addEventListener('input', syncSmoothLabel);
 settingsDialog.addEventListener('close', () => {
   prefs.input = settingsForm.input.value || 'auto';
   prefs.smoothing = parseFloat(settingsForm.smoothing.value);
+  prefs.mathUrl = settingsForm.mathUrl.value.trim();
+  prefs.mathKey = settingsForm.mathKey.value.trim();
   savePrefs();
   for (const it of board.items) touch(it);
   requestRender();
@@ -1734,6 +1800,341 @@ $('#calcDrop').addEventListener('click', async () => {
   });
   head.addEventListener('pointerup', () => (start = null));
 })();
+
+/* =========================================================
+   Math mode: lasso handwriting → LaTeX → clean math on the board
+   ========================================================= */
+const MATHJAX_URL = 'https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-svg-full.js';
+const EM_PER_EX = 0.45; // rough MathJax ex → em
+let mjLoading = null;
+
+function loadMathJax() {
+  if (mjLoading) return mjLoading;
+  mjLoading = new Promise((resolve) => {
+    window.MathJax = {
+      svg: { fontCache: 'none' },
+      startup: {
+        typeset: false,
+        ready() {
+          window.MathJax.startup.defaultReady();
+          resolve(window.MathJax);
+        },
+      },
+    };
+    const s = document.createElement('script');
+    s.src = MATHJAX_URL;
+    s.async = true;
+    s.onerror = () => {
+      mjLoading = null;
+      s.remove();
+      resolve(null);
+    };
+    document.head.appendChild(s);
+  });
+  return mjLoading;
+}
+
+// LaTeX → { svgEl, wEx, hEx } or throws with MathJax's error message
+function texToSvg(MJ, latex) {
+  const node = MJ.tex2svg(latex, { display: true });
+  const err = node.querySelector('[data-mjx-error]');
+  if (err) throw new Error(err.getAttribute('data-mjx-error'));
+  const svg = node.querySelector('svg');
+  return { svg, wEx: parseFloat(svg.getAttribute('width')) || 1, hEx: parseFloat(svg.getAttribute('height')) || 1 };
+}
+
+const mathCache = new Map();
+function mathImage(latex, color) {
+  const key = latex + '\u0000' + color;
+  let entry = mathCache.get(key);
+  if (entry) return entry;
+  entry = { ready: false, wEx: Math.max(2, latex.length * 1.1), hEx: 2.6 };
+  mathCache.set(key, entry);
+  loadMathJax().then((MJ) => {
+    if (!MJ) return;
+    try {
+      const { svg, wEx, hEx } = texToSvg(MJ, latex);
+      const el = svg.cloneNode(true);
+      const PX = 24; // intrinsic resolution per ex; drawn scaled
+      el.setAttribute('width', wEx * PX);
+      el.setAttribute('height', hEx * PX);
+      el.setAttribute('style', `color:${color}`);
+      if (!el.getAttribute('xmlns')) el.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+      const img = new Image();
+      img.onload = () => {
+        Object.assign(entry, { img, wEx, hEx, ready: true });
+        boundsCache = new WeakMap(); // sizes changed
+        requestRender();
+      };
+      img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(el));
+    } catch {
+      entry.bad = true;
+    }
+  });
+  return entry;
+}
+function mathSize(item) {
+  const m = mathImage(item.latex, resolveColor(item.color));
+  return [m.wEx * EM_PER_EX * item.size, m.hEx * EM_PER_EX * item.size];
+}
+
+function pointInPoly(p, poly) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i];
+    const [xj, yj] = poly[j];
+    if (yi > p[1] !== yj > p[1] && p[0] < ((xj - xi) * (p[1] - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+function finishLasso(screenPts) {
+  requestRender();
+  // a tap (not a loop) on existing math → edit it
+  if (pathLength(screenPts) < 14) {
+    const hit = topItemAt(toWorld(...screenPts[0]), 6 / cam.z);
+    if (hit && hit.t === 'math') openMathPanel({ item: hit });
+    return;
+  }
+  const poly = screenPts.map((p) => toWorld(p[0], p[1]));
+  const inside = (it) => {
+    if (it.t === 'ink' && it.tool !== 'highlighter') {
+      const n = it.pts.filter((p) => pointInPoly(p, poly)).length;
+      return n / it.pts.length >= 0.6;
+    }
+    if (it.t === 'shape') return it.pts.every((p) => pointInPoly(p, poly));
+    return false;
+  };
+  const strokes = board.items.filter(inside);
+  if (!strokes.length) {
+    const math = board.items.find((it) => it.t === 'math' && pointInPoly([itemBounds(it).x0, itemBounds(it).y0], poly));
+    if (math) openMathPanel({ item: math });
+    else toast('Circle some handwritten math to convert it');
+    return;
+  }
+  openMathPanel({ strokes });
+}
+
+function strokesBounds(items) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const it of items) {
+    const b = itemBounds(it);
+    x0 = Math.min(x0, b.x0); y0 = Math.min(y0, b.y0);
+    x1 = Math.max(x1, b.x1); y1 = Math.max(y1, b.y1);
+  }
+  return { x0, y0, x1, y1 };
+}
+
+// black-on-white PNG of just the lassoed strokes, for the AI reader
+function rasterizeStrokes(items) {
+  const b = strokesBounds(items);
+  const pad = 24;
+  const w = b.x1 - b.x0 + pad * 2;
+  const h = b.y1 - b.y0 + pad * 2;
+  const s = Math.min(1200 / w, 600 / h, 3);
+  const c = document.createElement('canvas');
+  c.width = Math.max(32, Math.round(w * s));
+  c.height = Math.max(32, Math.round(h * s));
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff';
+  g.fillRect(0, 0, c.width, c.height);
+  g.setTransform(s, 0, 0, s, (pad - b.x0) * s, (pad - b.y0) * s);
+  for (const it of items) drawItem(g, { ...it, color: '#000000' });
+  return c.toDataURL('image/png');
+}
+
+async function readHandwriting(image) {
+  const url = (prefs.mathUrl || '').trim();
+  if (!url) return { error: 'nourl' };
+  try {
+    const headers = { 'Content-Type': 'application/json' };
+    if (prefs.mathKey) {
+      headers.Authorization = 'Bearer ' + prefs.mathKey;
+      headers.apikey = prefs.mathKey;
+    }
+    const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ image }) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.latex) throw new Error(data.error || 'HTTP ' + res.status);
+    return { latex: data.latex };
+  } catch (e) {
+    return { error: e.message || String(e) };
+  }
+}
+
+const mathPanel = $('#mathPanel');
+const mpLatex = $('#mpLatex');
+const mpStatus = $('#mpStatus');
+const mpPreview = $('#mpPreview');
+let mathSession = null;
+
+const QUICK = [
+  ['a/b', '\\frac{}{}'], ['√', '\\sqrt{}'], ['xⁿ', '^{}'], ['xₙ', '_{}'], ['π', '\\pi'], ['θ', '\\theta'],
+  ['∫', '\\int_{}^{}'], ['∑', '\\sum_{}^{}'], ['∞', '\\infty'], ['·', '\\cdot'], ['±', '\\pm'],
+  ['≤', '\\le'], ['≥', '\\ge'], ['Δ', '\\Delta'], ['→', '\\to'], ['lim', '\\lim_{x \\to }'],
+];
+for (const [label, tex] of QUICK) {
+  const b = document.createElement('button');
+  b.textContent = label;
+  b.title = tex;
+  b.addEventListener('click', () => {
+    const s = mpLatex.selectionStart ?? mpLatex.value.length;
+    const e = mpLatex.selectionEnd ?? s;
+    mpLatex.value = mpLatex.value.slice(0, s) + tex + mpLatex.value.slice(e);
+    const brace = tex.indexOf('{}');
+    const caret = s + (brace >= 0 ? brace + 1 : tex.length);
+    mpLatex.focus();
+    mpLatex.setSelectionRange(caret, caret);
+    updateMathPreview();
+  });
+  $('#mpQuick').appendChild(b);
+}
+
+let previewTimer = null;
+function updateMathPreview() {
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(async () => {
+    const latex = mpLatex.value.trim();
+    mpPreview.innerHTML = '';
+    if (!latex) {
+      mpPreview.innerHTML = '<span class="loading">Preview shows up here</span>';
+      return;
+    }
+    const MJ = await loadMathJax();
+    if (!MJ) {
+      mpPreview.innerHTML = '<span class="err">Couldn’t load the math renderer — check your internet</span>';
+      return;
+    }
+    if (latex !== mpLatex.value.trim()) return; // typed again meanwhile
+    try {
+      const { svg, wEx, hEx } = texToSvg(MJ, latex);
+      const el = svg.cloneNode(true);
+      const PX = 9; // ~20px type
+      el.style.width = wEx * PX + 'px';
+      el.style.height = hEx * PX + 'px';
+      el.style.maxWidth = '100%';
+      mpPreview.innerHTML = '';
+      mpPreview.appendChild(el);
+    } catch (e) {
+      mpPreview.innerHTML = '';
+      const span = document.createElement('span');
+      span.className = 'err';
+      span.textContent = 'LaTeX problem: ' + e.message;
+      mpPreview.appendChild(span);
+    }
+  }, 120);
+}
+mpLatex.addEventListener('input', updateMathPreview);
+mpLatex.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey || !e.shiftKey)) {
+    e.preventDefault();
+    applyMath();
+  } else if (e.key === 'Escape') {
+    closeMathPanel();
+  }
+});
+
+function positionMathPanel(bounds) {
+  const pw = 320;
+  const ph = mathPanel.offsetHeight || 320;
+  const [ax, ay] = toScreen(bounds.x0, bounds.y0);
+  const [bx, by] = toScreen(bounds.x1, bounds.y1);
+  let left = bx + 20;
+  if (left + pw > viewW - 12) left = ax - pw - 20;
+  if (left < 12) left = clamp((ax + bx) / 2 - pw / 2, 12, viewW - pw - 12);
+  const top = clamp(ay, 80, viewH - ph - 90);
+  mathPanel.style.left = left + 'px';
+  mathPanel.style.top = top + 'px';
+}
+
+function setMathStatus(msg, err = false) {
+  mpStatus.textContent = msg;
+  mpStatus.classList.toggle('err', err);
+}
+
+async function runReader() {
+  const session = mathSession;
+  if (!session || !session.strokes) return;
+  setMathStatus('Reading your handwriting…');
+  $('#mpRetry').disabled = true;
+  const res = await readHandwriting(rasterizeStrokes(session.strokes));
+  if (mathSession !== session) return; // panel closed meanwhile
+  $('#mpRetry').disabled = false;
+  if (res.latex) {
+    mpLatex.value = res.latex;
+    setMathStatus('Check it, fix anything, then Convert ✨');
+  } else if (res.error === 'nourl') {
+    setMathStatus('Type the math below. To have it read your handwriting, add the AI math reader in Settings (👤).');
+    $('#mpRetry').classList.add('hidden');
+    mpLatex.focus();
+  } else {
+    setMathStatus('Couldn’t read it (' + res.error + '). Type it below or tap Read again.', true);
+  }
+  updateMathPreview();
+}
+
+function openMathPanel({ strokes, item }) {
+  closeTextEditor();
+  loadMathJax();
+  mathSession = item ? { item, bounds: itemBounds(item) } : { strokes, bounds: strokesBounds(strokes) };
+  mpLatex.value = item ? item.latex : '';
+  $('#mpApply').textContent = item ? 'Save' : 'Convert';
+  $('#mpRetry').classList.toggle('hidden', !!item);
+  mathPanel.classList.remove('hidden');
+  positionMathPanel(mathSession.bounds);
+  setMathStatus(item ? 'Edit the LaTeX' : '');
+  updateMathPreview();
+  requestRender();
+  if (strokes) runReader();
+}
+
+function closeMathPanel() {
+  if (!mathSession) return;
+  mathSession = null;
+  mathPanel.classList.add('hidden');
+  mpLatex.blur();
+  requestRender();
+}
+
+function applyMath() {
+  const s = mathSession;
+  if (!s) return;
+  const latex = mpLatex.value.trim();
+  if (!latex) {
+    toast('Type or read some math first');
+    return;
+  }
+  checkpoint();
+  if (s.item) {
+    s.item.latex = latex;
+    touch(s.item);
+    state.selection = new Set([s.item]);
+  } else {
+    const b = s.bounds;
+    const inkHeight = b.y1 - b.y0;
+    const ink = s.strokes.find((it) => it.t === 'ink');
+    const item = {
+      t: 'math',
+      latex,
+      x: b.x0,
+      y: b.y0,
+      size: clamp(inkHeight / 1.6, 14 / cam.z, 600),
+      color: ink ? ink.color : 'ink',
+    };
+    board.items = board.items.filter((it) => !s.strokes.includes(it));
+    board.items.push(item);
+    // keep it vertically centered on where the handwriting was
+    const [, h] = mathSize(item);
+    item.y = (b.y0 + b.y1) / 2 - h / 2;
+    touch(item);
+    state.selection = new Set([item]);
+  }
+  closeMathPanel();
+  afterChange();
+}
+
+$('#mpApply').addEventListener('click', applyMath);
+$('#mpRetry').addEventListener('click', runReader);
+$('#mpClose').addEventListener('click', closeMathPanel);
 
 /* =========================================================
    Boot
