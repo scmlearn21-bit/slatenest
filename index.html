@@ -7,6 +7,11 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="theme-color" content="#f6f5f2">
   <title>Slatenest</title>
+  <link rel="icon" type="image/svg+xml" href="assets/logo.svg">
+  <link rel="apple-touch-icon" href="assets/icon-180.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@500;600&display=swap">
   <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
@@ -15,7 +20,7 @@
   <!-- top left: brand + current board -->
   <div id="topLeft" class="float">
     <button id="boardsBtn" class="brand" title="Home: all boards">
-      <span class="logo">s</span>
+      <img class="logo" src="assets/logo.svg" alt="">
       <span class="brand-text">
         <span class="brand-name">slatenest · <span id="saveState">Saved</span></span>
         <span id="boardName" class="board-name">Untitled</span>
@@ -142,7 +147,7 @@
   <!-- home screen -->
   <section id="home" class="hidden">
     <header class="home-head">
-      <div class="home-brand"><span class="logo">s</span><span class="wordmark">slatenest</span></div>
+      <div class="home-brand"><img class="logo" src="assets/logo.svg" alt=""><span class="wordmark">slatenest</span></div>
       <div class="home-actions">
         <input id="homeSearch" type="search" placeholder="Search boards" autocomplete="off" spellcheck="false">
         <button id="newBoardBtn" class="primary">New board</button>
@@ -376,7 +381,7 @@
     <div class="apps-grid">
       <a class="app" href="https://scmlearn21-bit.github.io/Citenest/"><span class="app-icon cite">C</span><span>Citenest</span></a>
       <a class="app" href="https://scmlearn21-bit.github.io/Tasknest/"><span class="app-icon task">✓</span><span>Tasknest</span></a>
-      <a class="app current" href="./"><span class="app-icon slate">s</span><span>Slatenest</span></a>
+      <a class="app current" href="./"><img class="app-icon" src="assets/logo.svg" alt=""><span>Slatenest</span></a>
     </div>
     <p class="apps-note">One Era account works in every app.</p>
   </div>
@@ -395,7 +400,7 @@
   <!-- quick tour -->
   <dialog id="tourDialog">
     <div class="tour">
-      <h2>Welcome to <em>slatenest</em></h2>
+      <h2>Welcome to <span class="wordmark-inline">slatenest</span></h2>
       <p class="tour-sub">Everything is just drawing. Here's the whole thing in 30 seconds:</p>
       <div class="tour-grid">
         <div class="tour-card"><b>✏️ Write with your Pencil</b><span>Fingers move &amp; zoom. Two-finger tap = undo.</span></div>

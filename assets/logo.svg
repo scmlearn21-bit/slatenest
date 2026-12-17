@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <circle cx="256" cy="256" r="256" fill="#dce8fb"/>
+  <g fill="none" stroke="#1c2654" stroke-linecap="round" stroke-linejoin="round">
+    <!-- easel legs -->
+    <line x1="176" y1="330" x2="146" y2="394" stroke-width="22"/>
+    <line x1="292" y1="330" x2="314" y2="380" stroke-width="22"/>
+    <!-- board -->
+    <rect x="104" y="140" width="262" height="190" rx="36" fill="#f4f8ff" stroke-width="24"/>
+    <!-- scribble -->
+    <path d="M152 262c14-30 30-44 38-30 9 15-6 42 6 44 13 2 24-40 38-38 12 2 8 26 20 26 10 0 16-14 24-22" stroke="#4d8ef6" stroke-width="18"/>
+  </g>
+  <!-- pen -->
+  <g transform="translate(352 300) rotate(38)">
+    <rect x="-27" y="-112" width="54" height="170" rx="14" fill="#f4f8ff" stroke="#1c2654" stroke-width="20"/>
+    <line x1="-27" y1="-70" x2="27" y2="-70" stroke="#1c2654" stroke-width="16"/>
+    <path d="M-27 58 L0 104 L27 58" fill="#f4f8ff" stroke="#1c2654" stroke-width="20" stroke-linejoin="round"/>
+    <path d="M-9 88 L0 104 L9 88 Z" fill="#1c2654"/>
+  </g>
+</svg>

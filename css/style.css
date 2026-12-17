@@ -6,8 +6,10 @@
   --muted: #8a8a92;
   --hairline: rgba(24, 24, 27, 0.08);
   --hover: rgba(24, 24, 27, 0.05);
-  --accent: #18181b;
-  --accent-soft: rgba(24, 24, 27, 0.06);
+  --brand: #1c2654;
+  --brand-blue: #4d8ef6;
+  --accent: #1c2654;
+  --accent-soft: rgba(28, 38, 84, 0.07);
   --select: #3a6ea5;
   --radius: 20px;
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", Roboto, sans-serif;
@@ -88,21 +90,14 @@ svg {
 }
 .brand:hover { background: var(--hover); }
 .logo {
-  width: 32px;
-  height: 32px;
-  border-radius: 10px;
-  background: #18181b;
-  color: #fafaf9;
-  font-family: var(--serif);
-  font-style: italic;
-  font-size: 20px;
-  line-height: 1;
-  display: grid;
-  place-items: center;
-  padding-bottom: 3px;
+  width: 36px;
+  height: 36px;
+  display: block;
+  flex: none;
 }
 .brand-text { display: flex; flex-direction: column; align-items: flex-start; line-height: 1.2; }
-.brand-name { font-family: var(--serif); font-size: 12px; color: var(--muted); letter-spacing: .01em; font-style: italic; }
+.brand-name { font-family: 'Poppins', var(--font); font-weight: 600; font-size: 12px; color: var(--brand); letter-spacing: -0.01em; }
+#saveState { font-weight: 500; color: var(--muted); }
 .board-name { font-size: 14.5px; font-weight: 600; letter-spacing: -0.01em; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 #topRight {
@@ -168,7 +163,7 @@ svg {
   transition: background .15s, color .15s;
 }
 .tool:hover { background: var(--hover); color: var(--text); }
-.tool.active { background: #18181b; color: #fafaf9; }
+.tool.active { background: var(--brand); color: #fafaf9; }
 
 .style-btn {
   width: 44px;
@@ -220,7 +215,7 @@ svg {
   transition: background .15s, color .15s;
 }
 .icon-opt:hover { background: var(--hover); color: var(--text); }
-.icon-opt.active { background: #18181b; color: #fafaf9; }
+.icon-opt.active { background: var(--brand); color: #fafaf9; }
 .icon-opt svg { width: 19px; height: 19px; }
 #brushPreview {
   width: 100%;
@@ -441,7 +436,9 @@ body.on-home .float:not(#home):not(#appsMenu) { display: none !important; }
   flex-wrap: wrap;
 }
 .home-brand { display: flex; align-items: center; gap: 10px; }
-.wordmark { font-family: var(--serif); font-style: italic; font-size: 24px; letter-spacing: -0.01em; }
+.wordmark { font-family: 'Poppins', var(--font); font-weight: 600; font-size: 26px; letter-spacing: -0.03em; color: var(--brand); }
+.wordmark-inline { font-family: 'Poppins', var(--font); font-weight: 600; letter-spacing: -0.03em; color: var(--brand); }
+.home-brand .logo { width: 44px; height: 44px; }
 .home-actions { display: flex; gap: 10px; align-items: center; }
 #homeSearch {
   font: inherit;
@@ -532,7 +529,7 @@ body.on-home .float:not(#home):not(#appsMenu) { display: none !important; }
 
 /* ---------- buttons ---------- */
 .primary {
-  background: #18181b;
+  background: var(--brand);
   color: #fafaf9;
   border-radius: 12px;
   padding: 10px 16px;
@@ -771,7 +768,7 @@ dialog h2 { margin: 0; font-size: 20px; }
   box-shadow: inset 0 0 0 1px var(--hairline);
 }
 .pill-toggle:hover { background: var(--hover); }
-.pill-toggle.on { background: #18181b; color: #fafaf9; box-shadow: none; }
+.pill-toggle.on { background: var(--brand); color: #fafaf9; box-shadow: none; }
 
 /* ---------- handwriting sample ---------- */
 #teachDialog { width: min(760px, 96vw); }
@@ -877,7 +874,7 @@ dialog h2 { margin: 0; font-size: 20px; }
   text-align: left;
 }
 .hist-row:hover { background: var(--hover); }
-.hist-row.active { background: #18181b; color: #fafaf9; }
+.hist-row.active { background: var(--brand); color: #fafaf9; }
 .hist-row.active small { color: rgba(250, 250, 249, 0.65); }
 .hist-row b { font-size: 13.5px; font-weight: 600; }
 .hist-row small { font-size: 12px; color: var(--muted); white-space: nowrap; }
@@ -924,7 +921,7 @@ dialog h2 { margin: 0; font-size: 20px; }
 }
 .mini:hover { background: var(--hover); color: var(--text); }
 .mini svg { width: 16px; height: 16px; }
-.mini.on { background: #18181b; color: #fafaf9; }
+.mini.on { background: var(--brand); color: #fafaf9; }
 #graphCanvas {
   flex: 1;
   min-height: 120px;
@@ -1074,7 +1071,7 @@ body.simming #topLeft, body.simming #topRight, body.simming #selMenu { display: 
   margin: 3px 4px 3px 2px;
   padding: 0 12px 0 10px;
   border-radius: 11px;
-  background: #18181b;
+  background: var(--brand);
   color: #fafaf9;
   font-size: 13.5px;
   font-weight: 600;
@@ -1142,9 +1139,10 @@ body.simming #topLeft, body.simming #topRight, body.simming #selMenu { display: 
   color: #fff;
   box-shadow: 0 6px 14px -8px rgba(24, 24, 27, 0.5);
 }
+img.app-icon { box-shadow: none; }
 .app-icon.cite { background: linear-gradient(135deg, #f5b5c8, #c9b6f2); }
 .app-icon.task { background: linear-gradient(135deg, #a9d4f5, #b7ebd6); color: #2f7a5e; }
-.app-icon.slate { background: #18181b; font-family: var(--serif); font-style: italic; font-weight: 400; }
+.app-icon.slate { background: var(--brand); font-family: var(--serif); font-style: italic; font-weight: 400; }
 .apps-note { margin: 10px 4px 0; font-size: 12px; color: var(--muted); }
 
 /* ---------- toast ---------- */
