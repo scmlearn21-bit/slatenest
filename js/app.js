@@ -105,6 +105,7 @@ function saveNow() {
   if (!dirty) return;
   store(LS_BOARDS, db);
   dirty = false;
+  if (typeof snapshot === 'function') snapshot(board);
   const s = document.getElementById('saveState');
   if (s) s.textContent = 'Saved';
 }
@@ -464,6 +465,43 @@ function scaleItem(item, ax, ay, s) {
     if (item.t === 'ink') item.size *= s;
   }
   touch(item);
+}
+
+/* =========================================================
+   Scribble to erase
+   ========================================================= */
+function isScribble(raw) {
+  if (raw.length < 12) return false;
+  const pts = raw.map((p) => [p[0], p[1]]);
+  const bb = boundsOf(pts);
+  const diag = Math.hypot(bb.x1 - bb.x0, bb.y1 - bb.y0);
+  if (diag * cam.z < 18) return false;
+  const len = pathLength(pts);
+  if (len / diag < 2.6) return false;
+  // count sharp back-and-forth turns
+  const simp = rdp(pts, Math.max(3 / cam.z, diag * 0.04));
+  let turns = 0;
+  for (let i = 1; i < simp.length - 1; i++) {
+    const a = [simp[i][0] - simp[i - 1][0], simp[i][1] - simp[i - 1][1]];
+    const b = [simp[i + 1][0] - simp[i][0], simp[i + 1][1] - simp[i][1]];
+    const cos = (a[0] * b[0] + a[1] * b[1]) / (Math.hypot(...a) * Math.hypot(...b) || 1);
+    if (cos < -0.5) turns++; // > 120° turn
+  }
+  return turns >= 4;
+}
+
+function scribbleTargets(raw) {
+  const pts = raw.map((p) => [p[0], p[1]]);
+  const sb = boundsOf(pts);
+  const tol = 4 / cam.z;
+  return board.items.filter((it) => {
+    const b = itemBounds(it);
+    const ix = Math.max(0, Math.min(b.x1, sb.x1) - Math.max(b.x0, sb.x0));
+    const iy = Math.max(0, Math.min(b.y1, sb.y1) - Math.max(b.y0, sb.y0));
+    const area = Math.max((b.x1 - b.x0) * (b.y1 - b.y0), 1);
+    if ((ix * iy) / area < 0.4) return false; // the scribble must cover most of it
+    return pts.some((p) => hitItem(it, p, tol));
+  });
 }
 
 /* =========================================================
@@ -1215,6 +1253,19 @@ function endDrag() {
     case 'draw': {
       clearTimeout(d.holdTimer);
       let shape = live.shape;
+      // scribble over something to erase it
+      if (!shape && prefs.scribbleErase !== false && !isHighlighter(live.item) && isScribble(live.item.pts)) {
+        const victims = scribbleTargets(live.item.pts);
+        if (victims.length) {
+          checkpoint();
+          board.items = board.items.filter((it) => !victims.includes(it));
+          state.selection.clear();
+          live = null;
+          afterChange();
+          toast(victims.length === 1 ? 'Erased · Ctrl+Z / two-finger tap to undo' : `Erased ${victims.length} things · undo with two-finger tap`);
+          break;
+        }
+      }
       if (!shape && board.snap === 'auto' && live.item.tool === 'pen' && live.item.pts.length > 10) {
         const r = recognize(live.item.pts, true);
         const bb = boundsOf(live.item.pts);
@@ -1799,6 +1850,7 @@ function renderHome() {
     });
     mk('trash', 'Delete', () => {
       if (!confirm(`Delete “${b.name}”? This can’t be undone.`)) return;
+      try { localStorage.removeItem(HIST_PREFIX + b.id); } catch { /* ignore */ }
       db.boards = db.boards.filter((x) => x.id !== b.id);
       if (!db.boards.length) db.boards.push(newBoard({ name: 'My first board' }));
       if (b.id === board.id) switchBoard(db.boards[0].id);
@@ -1827,6 +1879,8 @@ function switchBoard(id) {
   closeMathPanel();
   dirty = true;
   saveNow();
+  snapshot(board, '', true);
+  closeHistory();
   board = db.boards.find((b) => b.id === id) || db.boards[0];
   db.current = board.id;
   cam = board.cam;
@@ -1854,6 +1908,8 @@ function applyBoardChrome() {
 }
 
 function openHome() {
+  closeHistory();
+  snapshot(board, '', true);
   closeTextEditor();
   closeMathPanel();
   closeStylePop();
@@ -1984,6 +2040,7 @@ $('#settingsBtn').addEventListener('click', () => {
   settingsForm.input.value = prefs.input;
   settingsForm.smoothing.value = prefs.smoothing;
   settingsForm.mathUrl.value = prefs.mathUrl;
+  settingsForm.scribbleErase.checked = prefs.scribbleErase !== false;
   settingsForm.mathKey.value = prefs.mathKey;
   syncSmoothLabel();
   settingsDialog.showModal();
@@ -1993,6 +2050,7 @@ settingsDialog.addEventListener('close', () => {
   prefs.input = settingsForm.input.value || 'auto';
   prefs.smoothing = parseFloat(settingsForm.smoothing.value);
   prefs.mathUrl = settingsForm.mathUrl.value.trim();
+  prefs.scribbleErase = settingsForm.scribbleErase.checked;
   prefs.mathKey = settingsForm.mathKey.value.trim();
   savePrefs();
   for (const it of board.items) touch(it);
@@ -2349,7 +2407,7 @@ function rasterizeStrokes(items) {
   const pad = 24;
   const w = b.x1 - b.x0 + pad * 2;
   const h = b.y1 - b.y0 + pad * 2;
-  const s = Math.min(1200 / w, 600 / h, 3);
+  const s = Math.min(900 / w, 400 / h, 2); // small image = faster read
   const c = document.createElement('canvas');
   c.width = Math.max(32, Math.round(w * s));
   c.height = Math.max(32, Math.round(h * s));
@@ -2376,7 +2434,7 @@ async function readHandwriting(image, mode = 'lasso') {
       headers.Authorization = 'Bearer ' + key;
       headers.apikey = key;
     }
-    const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ image, mode }) });
+    const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ image, mode, reference: handReference() || undefined }) });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.latex) throw new Error(data.error || 'HTTP ' + res.status);
     return { latex: data.latex };
@@ -2588,7 +2646,7 @@ function queueAutoMath(item) {
     const group = pendingInk;
     pendingInk = [];
     autoConvert(group);
-  }, 1500);
+  }, 1000);
 }
 
 async function autoConvert(group) {
@@ -3041,6 +3099,297 @@ $('#graphAdd').addEventListener('click', () => {
   });
   head.addEventListener('pointerup', () => (start = null));
 })();
+
+/* =========================================================
+   Version history: automatic snapshots + restore
+   ========================================================= */
+const HIST_PREFIX = 'slatenest.history.v1.';
+const HIST_EVERY = 2 * 60 * 1000; // snapshot at most every 2 minutes of editing
+const HIST_MAX = 40;
+
+function loadHistory(id) {
+  return load(HIST_PREFIX + id, []);
+}
+function storeHistory(id, list) {
+  // drop the oldest versions if storage is full
+  while (list.length) {
+    try {
+      localStorage.setItem(HIST_PREFIX + id, JSON.stringify(list));
+      return true;
+    } catch {
+      list.shift();
+    }
+  }
+  return false;
+}
+
+function snapshot(b = board, label = '', force = false) {
+  const list = loadHistory(b.id);
+  const items = JSON.stringify(b.items);
+  const last = list[list.length - 1];
+  if (last && last.items === items) return false; // nothing changed
+  if (!force && last && Date.now() - last.t < HIST_EVERY) return false;
+  if (!b.items.length && label !== 'Before restore') return false; // skip empty boards
+  list.push({ t: Date.now(), label, n: b.items.length, items });
+  while (list.length > HIST_MAX) list.shift();
+  return storeHistory(b.id, list);
+}
+
+const histEl = $('#history');
+let histPick = null; // index into the list, or null = current
+
+function dayLabel(t) {
+  const d = new Date(t);
+  const today = new Date();
+  const yest = new Date(Date.now() - 86400000);
+  const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (d.toDateString() === today.toDateString()) return 'Today, ' + time;
+  if (d.toDateString() === yest.toDateString()) return 'Yesterday, ' + time;
+  return d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ', ' + time;
+}
+
+function previewItems(items) {
+  const c = $('#histCanvas');
+  const w = c.clientWidth || 300;
+  const h = c.clientHeight || 180;
+  const big = thumbnail({ ...board, items }, w, h);
+  c.width = big.width;
+  c.height = big.height;
+  c.getContext('2d').drawImage(big, 0, 0);
+}
+
+function renderHistory() {
+  const list = loadHistory(board.id);
+  const wrap = $('#histList');
+  wrap.innerHTML = '';
+  const mkRow = (title, sub, active, onClick) => {
+    const r = document.createElement('button');
+    r.className = 'hist-row' + (active ? ' active' : '');
+    const b = document.createElement('b');
+    b.textContent = title;
+    const s = document.createElement('small');
+    s.textContent = sub;
+    r.append(b, s);
+    r.addEventListener('click', onClick);
+    wrap.appendChild(r);
+  };
+  mkRow('Current version', board.items.length + ' items', histPick === null, () => {
+    histPick = null;
+    renderHistory();
+  });
+  for (let i = list.length - 1; i >= 0; i--) {
+    const v = list[i];
+    mkRow(dayLabel(v.t), (v.label ? v.label + ' · ' : '') + v.n + ' items', histPick === i, () => {
+      histPick = i;
+      renderHistory();
+    });
+  }
+  if (!list.length) {
+    const p = document.createElement('p');
+    p.className = 'hist-empty';
+    p.textContent = 'No saved versions yet. Keep working and they’ll show up here.';
+    wrap.appendChild(p);
+  }
+  const picked = histPick !== null ? list[histPick] : null;
+  $('#histPreviewLabel').textContent = picked ? dayLabel(picked.t) : 'Current version';
+  $('#histRestore').disabled = !picked;
+  previewItems(picked ? JSON.parse(picked.items) : board.items);
+}
+
+function openHistory() {
+  closeStylePop();
+  closeMathPanel();
+  histPick = null;
+  histEl.classList.remove('hidden');
+  renderHistory();
+}
+function closeHistory() {
+  histEl.classList.add('hidden');
+}
+
+$('#historyBtn').addEventListener('click', () => (histEl.classList.contains('hidden') ? openHistory() : closeHistory()));
+$('#histClose').addEventListener('click', closeHistory);
+$('#histSaveNow').addEventListener('click', () => {
+  if (snapshot(board, 'Saved by you', true)) toast('Version saved');
+  else toast('No changes since the last version');
+  histPick = null;
+  renderHistory();
+});
+$('#histRestore').addEventListener('click', () => {
+  const list = loadHistory(board.id);
+  const v = histPick !== null ? list[histPick] : null;
+  if (!v) return;
+  snapshot(board, 'Before restore', true); // so restoring can be undone later too
+  checkpoint();
+  board.items = JSON.parse(v.items);
+  state.selection.clear();
+  afterChange();
+  histPick = null;
+  renderHistory();
+  toast('Restored the version from ' + dayLabel(v.t));
+});
+
+/* =========================================================
+   Handwriting sample ("teach Slatenest your handwriting")
+   ========================================================= */
+const LS_HAND = 'slatenest.hand.v1';
+const TEACH_CHARS = [
+  '0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
+  'x', 'y', 'z', 'a', 'b', 'c', 'n', 't', 'e', 'f',
+  '+', '−', '×', '÷', '=', '(', ')', '<', '>', '^',
+  '√', 'π', 'θ', '∫', 'Σ', 'Δ',
+];
+let hand = load(LS_HAND, null); // { strokes: { char: [[[x,y],...], ...] }, ref: dataURL }
+let teachDraft = {};
+
+function handReference() {
+  return hand && hand.ref ? hand.ref : null;
+}
+
+function buildTeachGrid() {
+  const grid = $('#teachGrid');
+  grid.innerHTML = '';
+  for (const ch of TEACH_CHARS) {
+    const cell = document.createElement('div');
+    cell.className = 'teach-cell';
+    const lab = document.createElement('span');
+    lab.className = 'teach-label';
+    lab.textContent = ch;
+    const c = document.createElement('canvas');
+    const clr = document.createElement('button');
+    clr.type = 'button';
+    clr.className = 'teach-clear';
+    clr.title = 'Clear';
+    clr.textContent = '×';
+    cell.append(lab, c, clr);
+    grid.appendChild(cell);
+
+    const S = 90; // logical cell size
+    const paint = () => {
+      const r = window.devicePixelRatio || 1;
+      c.width = S * r;
+      c.height = S * r;
+      const g = c.getContext('2d');
+      g.setTransform(r, 0, 0, r, 0, 0);
+      g.clearRect(0, 0, S, S);
+      g.strokeStyle = '#18181b';
+      g.lineWidth = 3;
+      g.lineCap = 'round';
+      g.lineJoin = 'round';
+      for (const st of teachDraft[ch] || []) {
+        g.beginPath();
+        st.forEach((p, i) => (i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])));
+        if (st.length === 1) g.lineTo(st[0][0] + 0.1, st[0][1]);
+        g.stroke();
+      }
+      cell.classList.toggle('done', !!(teachDraft[ch] && teachDraft[ch].length));
+    };
+    let cur = null;
+    const pos = (e) => {
+      const b = c.getBoundingClientRect();
+      return [((e.clientX - b.left) / b.width) * S, ((e.clientY - b.top) / b.height) * S];
+    };
+    c.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'touch' && prefs.sawPen) return; // palm rejection
+      c.setPointerCapture(e.pointerId);
+      cur = [pos(e)];
+      (teachDraft[ch] = teachDraft[ch] || []).push(cur);
+      paint();
+    });
+    c.addEventListener('pointermove', (e) => {
+      if (!cur) return;
+      for (const ce of e.getCoalescedEvents ? e.getCoalescedEvents() : [e]) cur.push(pos(ce));
+      paint();
+    });
+    const end = () => (cur = null);
+    c.addEventListener('pointerup', end);
+    c.addEventListener('pointercancel', end);
+    clr.addEventListener('click', () => {
+      delete teachDraft[ch];
+      paint();
+    });
+    requestAnimationFrame(paint);
+  }
+}
+
+// one compact image: typed label + their handwriting, for the AI to compare against
+function buildReferenceSheet(strokes) {
+  const chars = TEACH_CHARS.filter((ch) => strokes[ch] && strokes[ch].length);
+  if (!chars.length) return null;
+  const COLS = 9, CELL = 76;
+  const rows = Math.ceil(chars.length / COLS);
+  const c = document.createElement('canvas');
+  c.width = COLS * CELL;
+  c.height = rows * CELL;
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff';
+  g.fillRect(0, 0, c.width, c.height);
+  chars.forEach((ch, i) => {
+    const x = (i % COLS) * CELL;
+    const y = Math.floor(i / COLS) * CELL;
+    g.strokeStyle = '#d4d4d8';
+    g.lineWidth = 1;
+    g.strokeRect(x + 0.5, y + 0.5, CELL - 1, CELL - 1);
+    g.fillStyle = '#71717a';
+    g.font = '13px Helvetica, Arial, sans-serif';
+    g.textBaseline = 'top';
+    g.fillText(ch, x + 4, y + 3);
+    g.save();
+    g.translate(x + 8, y + 10);
+    g.scale((CELL - 12) / 90, (CELL - 12) / 90);
+    g.strokeStyle = '#000';
+    g.lineWidth = 3.2;
+    g.lineCap = 'round';
+    g.lineJoin = 'round';
+    for (const st of strokes[ch]) {
+      g.beginPath();
+      st.forEach((p, j) => (j ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])));
+      g.stroke();
+    }
+    g.restore();
+  });
+  return c.toDataURL('image/png');
+}
+
+function updateTeachStatus() {
+  const n = hand ? Object.keys(hand.strokes || {}).length : 0;
+  $('#teachStatus').textContent = n
+    ? `✓ Using your handwriting sample (${n} characters). Tap to update it.`
+    : 'Write each number, letter and symbol once so it reads your math more accurately.';
+  $('#teachBtn').textContent = n ? 'Update my handwriting sample' : 'Teach Slatenest your handwriting';
+}
+
+const teachDialog = $('#teachDialog');
+$('#teachBtn').addEventListener('click', () => {
+  teachDraft = JSON.parse(JSON.stringify((hand && hand.strokes) || {}));
+  buildTeachGrid();
+  teachDialog.showModal();
+});
+$('#teachCancel').addEventListener('click', () => teachDialog.close());
+$('#teachClearAll').addEventListener('click', () => {
+  teachDraft = {};
+  buildTeachGrid();
+});
+$('#teachForget').addEventListener('click', () => {
+  hand = null;
+  try { localStorage.removeItem(LS_HAND); } catch { /* ignore */ }
+  updateTeachStatus();
+  teachDialog.close();
+  toast('Handwriting sample removed');
+});
+$('#teachSave').addEventListener('click', () => {
+  const strokes = {};
+  for (const [ch, st] of Object.entries(teachDraft)) {
+    if (st && st.length) strokes[ch] = st.map((s) => s.map((p) => [+p[0].toFixed(1), +p[1].toFixed(1)]));
+  }
+  hand = Object.keys(strokes).length ? { strokes, ref: buildReferenceSheet(strokes) } : null;
+  if (hand) store(LS_HAND, hand);
+  else try { localStorage.removeItem(LS_HAND); } catch { /* ignore */ }
+  updateTeachStatus();
+  teachDialog.close();
+  toast(hand ? 'Got it ✍️ Slatenest will use your handwriting from now on' : 'No sample saved');
+});
+updateTeachStatus();
 
 /* =========================================================
    Boot

@@ -1,10 +1,10 @@
 // Slatenest AI math reader — Supabase Edge Function
-// Takes a PNG of handwriting and returns LaTeX.
+// Takes a PNG of handwriting (plus an optional handwriting reference sheet) and returns LaTeX.
 //
 // Secrets (Supabase dashboard → Edge Functions → Secrets), set ONE of:
 //   GEMINI_API_KEY     — free tier at https://aistudio.google.com/apikey
 //   ANTHROPIC_API_KEY  — https://console.anthropic.com
-// Optional: GEMINI_MODEL (default gemini-3.5-flash), ANTHROPIC_MODEL (default claude-haiku-5-5)
+// Optional: GEMINI_MODEL (default gemini-3.5-flash-lite — fast), ANTHROPIC_MODEL (default claude-haiku-5-5)
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -13,13 +13,19 @@ const CORS = {
 };
 
 const PROMPT =
-  'Transcribe the handwritten math in this image into LaTeX. ' +
+  'Transcribe the handwritten math in the LAST image into LaTeX. ' +
   'Reply with ONLY the LaTeX — no $ signs, no code fences, no explanation. ' +
   'Use \\frac, \\sqrt, ^{}, _{} etc. If there are multiple lines, join them with \\\\. ' +
   'If part of it is words, wrap them in \\text{}.';
 
 const AUTO_EXTRA =
   'If the image is a drawing, diagram, doodle or plain words rather than math, reply with exactly NONE.';
+
+const REF_NOTE =
+  'The FIRST image is a reference sheet of this person\'s handwriting: each box has the typed character ' +
+  'in its top-left corner and the person\'s handwritten version of it. Use it to read their handwriting.';
+
+type Img = { b64: string; mime: string };
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...CORS, 'Content-Type': 'application/json' } });
@@ -34,35 +40,83 @@ function clean(latex: string) {
     .trim();
 }
 
-async function withGemini(b64: string, key: string, prompt: string) {
-  const model = Deno.env.get('GEMINI_MODEL') || 'gemini-3.5-flash';
+function parseDataUrl(s: unknown): Img | null {
+  if (typeof s !== 'string') return null;
+  const m = s.match(/^data:(image\/(?:png|jpeg));base64,(.+)$/);
+  return m ? { mime: m[1], b64: m[2] } : null;
+}
+
+// If a model is overloaded ("high demand"), fall back to the next one
+const GEMINI_MODELS = [
+  Deno.env.get('GEMINI_MODEL') || 'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-3.5-flash',
+];
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function withGemini(images: Img[], key: string, prompt: string) {
+  let lastErr: Error | null = null;
+  for (const model of [...new Set(GEMINI_MODELS)]) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        return await geminiOnce(model, images, key, prompt);
+      } catch (e) {
+        lastErr = e as Error;
+        const busy = (e as { status?: number }).status;
+        if (busy !== 429 && busy !== 503 && busy !== 500) throw e; // real error: stop
+        if (attempt === 0) await sleep(400);
+      }
+    }
+  }
+  throw lastErr || new Error('Gemini is busy, try again in a moment');
+}
+
+async function geminiOnce(model: string, images: Img[], key: string, prompt: string) {
   const res = await fetch(
     `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
       body: JSON.stringify({
-        contents: [{ parts: [{ inline_data: { mime_type: 'image/png', data: b64 } }, { text: prompt }] }],
+        contents: [{
+          parts: [
+            ...images.map((i) => ({ inline_data: { mime_type: i.mime, data: i.b64 } })),
+            { text: prompt },
+          ],
+        }],
+        generationConfig: {
+          temperature: 0,
+          maxOutputTokens: 400,
+          // reading handwriting doesn't need deep "thinking" — this is what makes it fast
+          thinkingConfig: { thinkingLevel: 'MINIMAL' },
+        },
       }),
     },
   );
-  const data = await res.json();
-  if (!res.ok) throw new Error(data?.error?.message || `Gemini error ${res.status}`);
-  return data?.candidates?.[0]?.content?.parts?.map((p: { text?: string }) => p.text || '').join('') || '';
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data?.error?.message || `Gemini error ${res.status}`) as Error & { status?: number };
+    err.status = res.status;
+    throw err;
+  }
+  return data?.candidates?.[0]?.content?.parts
+    ?.filter((p: { thought?: boolean }) => !p.thought)
+    .map((p: { text?: string }) => p.text || '')
+    .join('') || '';
 }
 
-async function withClaude(b64: string, key: string, prompt: string) {
+async function withClaude(images: Img[], key: string, prompt: string) {
   const model = Deno.env.get('ANTHROPIC_MODEL') || 'claude-haiku-5-5';
   const res = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' },
     body: JSON.stringify({
       model,
-      max_tokens: 500,
+      max_tokens: 400,
       messages: [{
         role: 'user',
         content: [
-          { type: 'image', source: { type: 'base64', media_type: 'image/png', data: b64 } },
+          ...images.map((i) => ({ type: 'image', source: { type: 'base64', media_type: i.mime, data: i.b64 } })),
           { type: 'text', text: prompt },
         ],
       }],
@@ -78,19 +132,22 @@ Deno.serve(async (req) => {
   if (req.method !== 'POST') return json({ error: 'POST only' }, 405);
 
   try {
-    const { image, mode } = await req.json();
-    if (typeof image !== 'string' || !image.startsWith('data:image/png;base64,')) {
-      return json({ error: 'Send { image: "data:image/png;base64,..." }' }, 400);
-    }
-    const b64 = image.split(',')[1];
-    if (b64.length > 4_000_000) return json({ error: 'Image too big' }, 413);
+    const { image, mode, reference } = await req.json();
+    const main = parseDataUrl(image);
+    if (!main) return json({ error: 'Send { image: "data:image/png;base64,..." }' }, 400);
+    if (main.b64.length > 4_000_000) return json({ error: 'Image too big' }, 413);
+    const ref = parseDataUrl(reference);
+    const images = ref && ref.b64.length < 2_000_000 ? [ref, main] : [main];
+
+    let prompt = PROMPT;
+    if (mode === 'auto') prompt += ' ' + AUTO_EXTRA;
+    if (images.length > 1) prompt = REF_NOTE + ' ' + prompt;
 
     const gemini = Deno.env.get('GEMINI_API_KEY');
     const claude = Deno.env.get('ANTHROPIC_API_KEY');
     let raw = '';
-    const prompt = mode === 'auto' ? PROMPT + ' ' + AUTO_EXTRA : PROMPT;
-    if (gemini) raw = await withGemini(b64, gemini, prompt);
-    else if (claude) raw = await withClaude(b64, claude, prompt);
+    if (gemini) raw = await withGemini(images, gemini, prompt);
+    else if (claude) raw = await withClaude(images, claude, prompt);
     else return json({ error: 'No AI key set on the server' }, 500);
 
     const latex = clean(raw);

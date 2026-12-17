@@ -11,6 +11,13 @@ An infinite, Ziteboard-style whiteboard made for iPad + Apple Pencil (and finger
 - **Auto math**: in math mode, write an equation and pause, and it turns into clean math by itself
 - **Graphing calculator**: tap *Graph* on any equation (or the graph button in the toolbar). It's a floating panel you can drag, resize and 📌 pin so it stays open while you draw. It marks x-intercepts, and for equations like `x^2 = 4` it plots both sides and marks the solutions
 
+## v0.3
+
+- **Scribble to erase**: scribble back and forth over something to delete it (toggle in Settings)
+- **Version history** (clock icon): automatic snapshots every couple of minutes while you work, plus *Save a version now*. Preview any version and restore it, and the current one is saved first so nothing is lost
+- **Teach Slatenest your handwriting** (Settings): write each digit, letter and symbol once. Every read then includes your sample so the AI knows how *you* write
+- **Faster math reading**: Gemini Flash-Lite with minimal thinking, smaller images, a quicker auto-convert, and automatic fallback to another model when Google says it's busy. *Redeploy `supabase/functions/read-math` to get this.*
+
 ## What's in v0.1
 
 - **Infinite canvas**: pinch / Ctrl+scroll to zoom, two fingers or space-drag to pan. The grid rescales as you zoom
