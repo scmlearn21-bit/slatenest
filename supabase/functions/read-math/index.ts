@@ -18,6 +18,9 @@ const PROMPT =
   'Use \\frac, \\sqrt, ^{}, _{} etc. If there are multiple lines, join them with \\\\. ' +
   'If part of it is words, wrap them in \\text{}.';
 
+const AUTO_EXTRA =
+  'If the image is a drawing, diagram, doodle or plain words rather than math, reply with exactly NONE.';
+
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...CORS, 'Content-Type': 'application/json' } });
 
@@ -31,7 +34,7 @@ function clean(latex: string) {
     .trim();
 }
 
-async function withGemini(b64: string, key: string) {
+async function withGemini(b64: string, key: string, prompt: string) {
   const model = Deno.env.get('GEMINI_MODEL') || 'gemini-3.5-flash';
   const res = await fetch(
     `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
@@ -39,7 +42,7 @@ async function withGemini(b64: string, key: string) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
       body: JSON.stringify({
-        contents: [{ parts: [{ inline_data: { mime_type: 'image/png', data: b64 } }, { text: PROMPT }] }],
+        contents: [{ parts: [{ inline_data: { mime_type: 'image/png', data: b64 } }, { text: prompt }] }],
       }),
     },
   );
@@ -48,7 +51,7 @@ async function withGemini(b64: string, key: string) {
   return data?.candidates?.[0]?.content?.parts?.map((p: { text?: string }) => p.text || '').join('') || '';
 }
 
-async function withClaude(b64: string, key: string) {
+async function withClaude(b64: string, key: string, prompt: string) {
   const model = Deno.env.get('ANTHROPIC_MODEL') || 'claude-haiku-5-5';
   const res = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
@@ -60,7 +63,7 @@ async function withClaude(b64: string, key: string) {
         role: 'user',
         content: [
           { type: 'image', source: { type: 'base64', media_type: 'image/png', data: b64 } },
-          { type: 'text', text: PROMPT },
+          { type: 'text', text: prompt },
         ],
       }],
     }),
@@ -75,7 +78,7 @@ Deno.serve(async (req) => {
   if (req.method !== 'POST') return json({ error: 'POST only' }, 405);
 
   try {
-    const { image } = await req.json();
+    const { image, mode } = await req.json();
     if (typeof image !== 'string' || !image.startsWith('data:image/png;base64,')) {
       return json({ error: 'Send { image: "data:image/png;base64,..." }' }, 400);
     }
@@ -85,8 +88,9 @@ Deno.serve(async (req) => {
     const gemini = Deno.env.get('GEMINI_API_KEY');
     const claude = Deno.env.get('ANTHROPIC_API_KEY');
     let raw = '';
-    if (gemini) raw = await withGemini(b64, gemini);
-    else if (claude) raw = await withClaude(b64, claude);
+    const prompt = mode === 'auto' ? PROMPT + ' ' + AUTO_EXTRA : PROMPT;
+    if (gemini) raw = await withGemini(b64, gemini, prompt);
+    else if (claude) raw = await withClaude(b64, claude, prompt);
     else return json({ error: 'No AI key set on the server' }, 500);
 
     const latex = clean(raw);

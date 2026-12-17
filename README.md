@@ -2,6 +2,15 @@
 
 An infinite, Ziteboard-style whiteboard made for iPad + Apple Pencil (and fingers, mice and trackpads too). Part of the **Era** suite.
 
+## What's new in v0.2
+
+- **Home screen** with all your boards: search, rename, duplicate, delete
+- **Autosave** within a second of every change (plus a 3-second safety net), with a *Saved* indicator
+- **Style panel** (tap the color dot, or tap the active pen/shape tool again): Pen, Fountain, Marker, Pencil and Highlighter brushes, size + opacity sliders with a live preview, a curated palette, a custom color picker and recent colors
+- **Shape tools**: line, arrow, rectangle, circle, triangle (hold Shift for perfect squares and circles)
+- **Auto math**: in math mode, write an equation and pause, and it turns into clean math by itself
+- **Graphing calculator**: tap *Graph* on any equation (or the graph button in the toolbar). It's a floating panel you can drag, resize and 📌 pin so it stays open while you draw. It marks x-intercepts, and for equations like `x^2 = 4` it plots both sides and marks the solutions
+
 ## What's in v0.1
 
 - **Infinite canvas**: pinch / Ctrl+scroll to zoom, two fingers or space-drag to pan. The grid rescales as you zoom

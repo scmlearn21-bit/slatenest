@@ -24,8 +24,27 @@ const BACKGROUNDS = {
   coord: 'Coordinate',
   iso: 'Isometric',
 };
-const COLORS = ['ink', '#e0364f', '#f08a24', '#2fa65a', '#2f6fe0', '#8b4fe0'];
-const SIZES = [2.5, 5, 10];
+const PALETTE = [
+  'ink', '#8e8e93', '#ffffff', '#c8553d', '#e08e45', '#e9c46a',
+  '#6a994e', '#2a9d8f', '#3a6ea5', '#5e548e', '#d4729b', '#8b5e3c',
+];
+const ICON = {
+  pen: '<path d="M4 20l4-1L19 8l-3-3L5 16z"/><path d="M14 7l3 3"/>',
+  fountain: '<path d="M12 3l5 7-5 11-5-11z"/><path d="M12 10v5"/><circle cx="12" cy="10" r="1.2"/>',
+  marker: '<path d="M7 21v-4l8-8 4 4-8 8z"/><path d="M13 7l2-2 4 4-2 2"/>',
+  pencil: '<path d="M4 20l1.5-5L16 4.5 19.5 8 9 18.5z"/><path d="M5.5 15L9 18.5"/><path d="M14 6.5L17.5 10"/>',
+  highlighter: '<path d="M9 15l-4 4h5l2-2"/><path d="M9 15l8-8 3 3-8 8z"/>',
+  line: '<path d="M5 19L19 5"/>',
+  arrow: '<path d="M5 19L19 5"/><path d="M10 5h9v9"/>',
+  rect: '<rect x="4" y="6" width="16" height="12" rx="1.5"/>',
+  ellipse: '<circle cx="12" cy="12" r="8"/>',
+  triangle: '<path d="M12 4l8.5 15h-17z"/>',
+};
+const BRUSHES = [
+  ['pen', 'Pen'], ['fountain', 'Fountain'], ['marker', 'Marker'], ['pencil', 'Pencil'], ['highlighter', 'Highlighter'],
+];
+const SHAPES = [['line', 'Line'], ['arrow', 'Arrow'], ['rect', 'Rectangle'], ['ellipse', 'Circle'], ['triangle', 'Triangle']];
+const svgIcon = (name) => `<svg viewBox="0 0 24 24">${ICON[name]}</svg>`;
 const LS_BOARDS = 'slatenest.boards.v1';
 const LS_PREFS = 'slatenest.prefs.v1';
 
@@ -63,6 +82,7 @@ function newBoard(opts = {}) {
     infinite: opts.infinite ?? true,
     gridSnap: opts.gridSnap ?? false,
     mathMode: opts.mathMode ?? true,
+    mathAuto: opts.mathAuto ?? true,
     cam: { x: 0, y: 0, z: 1 },
     items: [],
     updated: Date.now(),
@@ -77,27 +97,53 @@ if (!db || !Array.isArray(db.boards) || !db.boards.length) {
 let board = db.boards.find((b) => b.id === db.current) || db.boards[0];
 let cam = board.cam;
 
+// Autosave: changes are marked dirty and written within ~1s, with a 3s safety net
+let dirty = false;
 let saveTimer = null;
+function saveNow() {
+  clearTimeout(saveTimer);
+  if (!dirty) return;
+  store(LS_BOARDS, db);
+  dirty = false;
+  const s = document.getElementById('saveState');
+  if (s) s.textContent = 'Saved';
+}
 function scheduleSave() {
   board.updated = Date.now();
+  dirty = true;
+  const s = document.getElementById('saveState');
+  if (s) s.textContent = 'Saving…';
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => store(LS_BOARDS, db), 400);
+  saveTimer = setTimeout(saveNow, 800);
 }
-window.addEventListener('pagehide', () => store(LS_BOARDS, db));
+setInterval(saveNow, 3000);
+window.addEventListener('pagehide', () => { dirty = true; saveNow(); });
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'hidden') store(LS_BOARDS, db);
+  if (document.visibilityState === 'hidden') { dirty = true; saveNow(); }
 });
 
 /* =========================================================
    State
    ========================================================= */
+const savedStyle = prefs.style || {};
 const state = {
   tool: 'pen',
-  color: 'ink',
-  size: SIZES[1],
+  brush: savedStyle.brush || 'pen',
+  shapeKind: savedStyle.shapeKind || 'rect',
+  color: savedStyle.color || 'ink',
+  size: savedStyle.size || 3,
+  opacity: savedStyle.opacity ?? 1,
+  recents: savedStyle.recents || [],
   selection: new Set(),
   spaceDown: false,
 };
+function saveStyle() {
+  prefs.style = {
+    brush: state.brush, shapeKind: state.shapeKind, color: state.color,
+    size: state.size, opacity: state.opacity, recents: state.recents,
+  };
+  savePrefs();
+}
 let undoStack = [];
 let redoStack = [];
 
@@ -227,11 +273,11 @@ function itemBounds(item) {
   return b;
 }
 
+const brushOf = (item) => item.brush || (item.tool === 'highlighter' ? 'highlighter' : 'pen');
+const isHighlighter = (item) => item.t === 'ink' && brushOf(item) === 'highlighter';
+
 function strokeOptions(item, last = true) {
-  const hl = item.tool === 'highlighter';
-  return {
-    size: hl ? item.size * 3.2 : item.size * 1.6,
-    thinning: hl ? 0 : item.pen ? 0.62 : 0.5,
+  const base = {
     smoothing: 0.5 + prefs.smoothing * 0.4,
     streamline: 0.25 + prefs.smoothing * 0.55,
     simulatePressure: !item.pen,
@@ -239,6 +285,64 @@ function strokeOptions(item, last = true) {
     end: { taper: false, cap: true },
     last,
   };
+  switch (brushOf(item)) {
+    case 'highlighter':
+      return { ...base, size: item.size * 3.2, thinning: 0 };
+    case 'marker':
+      return { ...base, size: item.size * 2.4, thinning: 0 };
+    case 'pencil':
+      return { ...base, size: item.size * 1.15, thinning: item.pen ? 0.45 : 0.3 };
+    case 'fountain':
+      return {
+        ...base,
+        size: item.size * 2.1,
+        thinning: 0.85,
+        smoothing: 0.65,
+        streamline: 0.55,
+        start: { taper: item.size * 3, cap: true },
+        end: { taper: item.size * 8, cap: true },
+      };
+    default:
+      return { ...base, size: item.size * 1.6, thinning: item.pen ? 0.62 : 0.5 };
+  }
+}
+
+// subtle paper-grain fill for the pencil brush
+const grainCache = new Map();
+function pencilFill(c, color) {
+  let byCtx = grainCache.get(c);
+  if (!byCtx) grainCache.set(c, (byCtx = new Map()));
+  let pat = byCtx.get(color);
+  if (pat) return pat;
+  const tile = document.createElement('canvas');
+  tile.width = tile.height = 48;
+  const g = tile.getContext('2d');
+  g.fillStyle = color;
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  for (let i = 0; i < 1100; i++) {
+    g.globalAlpha = 0.35 + rnd() * 0.65;
+    g.fillRect(rnd() * 48, rnd() * 48, 1 + rnd() * 1.2, 1 + rnd() * 1.2);
+  }
+  pat = c.createPattern(tile, 'repeat');
+  byCtx.set(color, pat);
+  return pat;
+}
+
+function shapePoints(kind, a, b) {
+  const x0 = Math.min(a[0], b[0]), x1 = Math.max(a[0], b[0]);
+  const y0 = Math.min(a[1], b[1]), y1 = Math.max(a[1], b[1]);
+  switch (kind) {
+    case 'line':
+    case 'arrow':
+      return { closed: false, pts: [[a[0], a[1]], [b[0], b[1]]] };
+    case 'ellipse':
+      return { closed: true, pts: ellipsePts((x0 + x1) / 2, (y0 + y1) / 2, Math.max((x1 - x0) / 2, 0.5), Math.max((y1 - y0) / 2, 0.5)) };
+    case 'triangle':
+      return { closed: true, pts: [[(x0 + x1) / 2, y0], [x1, y1], [x0, y1]] };
+    default:
+      return { closed: true, pts: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] };
+  }
 }
 
 function outlinePath(outline) {
@@ -261,20 +365,23 @@ function inkPath(item, last = true) {
   return p;
 }
 
+function fillInk(c, item, p) {
+  const color = resolveColor(item.color);
+  const brush = brushOf(item);
+  const op = item.opacity ?? 1;
+  c.globalAlpha = op * (brush === 'highlighter' ? 0.33 : brush === 'pencil' ? 0.9 : 1);
+  c.fillStyle = brush === 'pencil' ? pencilFill(c, color) : color;
+  c.fill(p);
+  c.globalAlpha = 1;
+}
+
 function drawItem(c, item) {
   const color = resolveColor(item.color);
   if (item.t === 'ink') {
     const p = inkPath(item);
-    if (!p) return;
-    c.fillStyle = color;
-    if (item.tool === 'highlighter') {
-      c.globalAlpha = 0.33;
-      c.fill(p);
-      c.globalAlpha = 1;
-    } else {
-      c.fill(p);
-    }
+    if (p) fillInk(c, item, p);
   } else if (item.t === 'shape') {
+    c.globalAlpha = item.opacity ?? 1;
     c.strokeStyle = color;
     c.lineWidth = item.size;
     c.lineCap = 'round';
@@ -282,7 +389,17 @@ function drawItem(c, item) {
     c.beginPath();
     item.pts.forEach((p, i) => (i ? c.lineTo(p[0], p[1]) : c.moveTo(p[0], p[1])));
     if (item.closed) c.closePath();
+    if (item.kind === 'arrow' && item.pts.length === 2) {
+      const [a, b] = item.pts;
+      const ang = Math.atan2(b[1] - a[1], b[0] - a[0]);
+      const head = Math.min(Math.max(12, item.size * 4.5), dist(a, b) * 0.45);
+      for (const s of [-1, 1]) {
+        c.moveTo(b[0], b[1]);
+        c.lineTo(b[0] - head * Math.cos(ang + s * 0.45), b[1] - head * Math.sin(ang + s * 0.45));
+      }
+    }
     c.stroke();
+    c.globalAlpha = 1;
   } else if (item.t === 'text') {
     c.fillStyle = color;
     c.textBaseline = 'top';
@@ -598,20 +715,18 @@ function render() {
     return !(b.x1 < vx0 || b.x0 > vx1 || b.y1 < vy0 || b.y0 > vy1);
   };
   // highlighter goes behind everything else
-  for (const it of board.items) if (it.tool === 'highlighter' && visible(it)) drawItem(ctx, it);
-  for (const it of board.items) if (it.tool !== 'highlighter' && visible(it)) drawItem(ctx, it);
+  for (const it of board.items) if (isHighlighter(it) && visible(it)) drawItem(ctx, it);
+  for (const it of board.items) if (!isHighlighter(it) && visible(it)) drawItem(ctx, it);
 
   if (live) {
     if (live.shape) {
-      drawItem(ctx, { t: 'shape', color: live.item.color, size: live.item.size, pts: live.shape.pts, closed: live.shape.closed });
+      drawItem(ctx, {
+        t: 'shape', kind: live.shape.kind, color: live.item.color, size: live.item.size,
+        opacity: live.item.opacity, pts: live.shape.pts, closed: live.shape.closed,
+      });
     } else {
       const p = inkPath(live.item, false);
-      if (p) {
-        ctx.fillStyle = resolveColor(live.item.color);
-        if (live.item.tool === 'highlighter') ctx.globalAlpha = 0.33;
-        ctx.fill(p);
-        ctx.globalAlpha = 1;
-      }
+      if (p) fillInk(ctx, live.item, p);
     }
   }
 
@@ -649,6 +764,20 @@ function render() {
     ctx.strokeRect(ax - 6, ay - 6, bx - ax + 12, by - ay + 12);
     ctx.setLineDash([]);
   }
+  if (autoBusy) {
+    const [ax, ay] = toScreen(autoBusy.bounds.x0, autoBusy.bounds.y0);
+    const [bx, by] = toScreen(autoBusy.bounds.x1, autoBusy.bounds.y1);
+    ctx.strokeStyle = 'rgba(24,24,27,0.35)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 4]);
+    ctx.strokeRect(ax - 8, ay - 8, bx - ax + 16, by - ay + 16);
+    ctx.setLineDash([]);
+    ctx.fillStyle = 'rgba(24,24,27,0.5)';
+    ctx.font = 'italic 12px ' + getComputedStyle(document.body).fontFamily;
+    ctx.textBaseline = 'bottom';
+    ctx.fillText('reading…', ax - 8, ay - 12);
+  }
+  if (typeof chipItem !== 'undefined' && chipItem) placeMathChip();
   if (eraserCursor) {
     ctx.strokeStyle = isDarkPaper() ? 'rgba(255,255,255,0.6)' : 'rgba(0,0,0,0.4)';
     ctx.lineWidth = 1;
@@ -685,21 +814,23 @@ function drawSelection() {
     menu.classList.add('hidden');
     return;
   }
-  ctx.strokeStyle = '#4f6bed';
-  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = '#3a6ea5';
+  ctx.lineWidth = 1.25;
   ctx.setLineDash([5, 4]);
   ctx.strokeRect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);
   ctx.setLineDash([]);
   // resize handle
   ctx.fillStyle = '#fff';
-  ctx.strokeStyle = '#4f6bed';
-  ctx.lineWidth = 2;
+  ctx.strokeStyle = '#3a6ea5';
+  ctx.lineWidth = 1.5;
   ctx.beginPath();
   ctx.arc(r.x1, r.y1, 8, 0, Math.PI * 2);
   ctx.fill();
   ctx.stroke();
 
   if (!drag || (drag.kind !== 'move' && drag.kind !== 'scale')) {
+    const only = state.selection.size === 1 ? [...state.selection][0] : null;
+    $('#selGraphBtn').classList.toggle('hidden', !(only && only.t === 'math'));
     menu.classList.remove('hidden');
     const mw = menu.offsetWidth || 86;
     const left = clamp((r.x0 + r.x1) / 2 - mw / 2, 8, viewW - mw - 8);
@@ -925,6 +1056,11 @@ function startDrag(e, sp) {
   const wp = toWorld(sp[0], sp[1]);
   const tool = state.tool;
   closeMathPanel();
+  closeStylePop();
+  hideMathChip();
+  if (!graphPinned) closeGraph();
+  clearTimeout(autoTimer);
+  closeStylePop();
 
   // Resize handle wins for any tool except eraser
   if (state.selection.size && tool !== 'eraser' && onResizeHandle(sp[0], sp[1])) {
@@ -939,19 +1075,27 @@ function startDrag(e, sp) {
     return;
   }
 
-  if (tool === 'pen' || tool === 'highlighter') {
+  if (tool === 'pen') {
     state.selection.clear();
+    const hl = state.brush === 'highlighter';
     const item = {
       t: 'ink',
-      tool,
+      tool: hl ? 'highlighter' : 'pen',
+      brush: state.brush,
       color: state.color,
-      size: tool === 'highlighter' ? state.size * 1.4 : state.size,
+      size: state.size / cam.z, // looks the same on screen at any zoom
+      opacity: state.opacity,
       pen: e.pointerType === 'pen',
       pts: [[wp[0], wp[1], pressureOf(e)]],
     };
     live = { item, shape: null };
     drag = { kind: 'draw', id: e.pointerId, holdAnchor: sp, holdTimer: null };
     armHold();
+  } else if (tool === 'shape') {
+    state.selection.clear();
+    const item = { t: 'ink', color: state.color, size: state.size / cam.z, opacity: state.opacity, pts: [] };
+    live = { item, shape: null };
+    drag = { kind: 'shapeDraw', id: e.pointerId, a: wp };
   } else if (tool === 'eraser') {
     state.selection.clear();
     drag = { kind: 'erase', id: e.pointerId, removed: false };
@@ -1047,6 +1191,19 @@ function moveDrag(e, events, sp) {
       for (const ce of events) drag.pts.push([ce.clientX, ce.clientY]);
       requestRender();
       break;
+    case 'shapeDraw': {
+      let b = wp;
+      if (e.shiftKey && state.shapeKind !== 'line' && state.shapeKind !== 'arrow') {
+        // Shift = perfect square / circle
+        const s = Math.max(Math.abs(wp[0] - drag.a[0]), Math.abs(wp[1] - drag.a[1]));
+        b = [drag.a[0] + Math.sign(wp[0] - drag.a[0] || 1) * s, drag.a[1] + Math.sign(wp[1] - drag.a[1] || 1) * s];
+      } else if (state.shapeKind === 'line' || state.shapeKind === 'arrow') {
+        b = snapAngle(drag.a, wp);
+      }
+      live.shape = gridSnapShape({ kind: state.shapeKind, ...shapePoints(state.shapeKind, drag.a, b) });
+      requestRender();
+      break;
+    }
   }
 }
 
@@ -1065,13 +1222,14 @@ function endDrag() {
       }
       checkpoint();
       if (shape) {
-        const item = { t: 'shape', kind: shape.kind, color: live.item.color, size: live.item.size, pts: shape.pts, closed: shape.closed };
+        const item = { t: 'shape', kind: shape.kind, color: live.item.color, size: live.item.brush === 'marker' ? live.item.size * 1.6 : live.item.size, opacity: live.item.opacity, pts: shape.pts, closed: shape.closed };
         board.items.push(item);
         state.selection = new Set([item]); // so it can be resized right away
       } else {
         const it = live.item;
         it.pts = it.pts.map((p) => [+p[0].toFixed(2), +p[1].toFixed(2), +p[2].toFixed(3)]);
         board.items.push(it);
+        queueAutoMath(it);
       }
       live = null;
       afterChange();
@@ -1104,6 +1262,22 @@ function endDrag() {
     case 'lasso':
       finishLasso(d.pts);
       break;
+    case 'shapeDraw': {
+      const shape = live && live.shape;
+      const it = live && live.item;
+      live = null;
+      if (shape) {
+        const bb = boundsOf(shape.pts);
+        if (Math.hypot(bb.x1 - bb.x0, bb.y1 - bb.y0) * cam.z > 6) {
+          checkpoint();
+          const item = { t: 'shape', kind: shape.kind, color: it.color, size: it.size, opacity: it.opacity, pts: shape.pts, closed: shape.closed };
+          board.items.push(item);
+          afterChange();
+        }
+      }
+      requestRender();
+      break;
+    }
     case 'pan':
       scheduleSave();
       break;
@@ -1113,7 +1287,7 @@ function endDrag() {
 function cancelDrag() {
   if (!drag) return;
   clearTimeout(drag.holdTimer);
-  if (drag.kind === 'draw') live = null;
+  if (drag.kind === 'draw' || drag.kind === 'shapeDraw') live = null;
   drag = null;
   requestRender();
 }
@@ -1151,7 +1325,7 @@ canvas.addEventListener('wheel', (e) => {
 let textEditor = null;
 function openTextEditor(at, existing) {
   closeTextEditor();
-  const size = existing ? existing.size : 18 + state.size * 2.4;
+  const size = existing ? existing.size : (16 + state.size * 1.4) / cam.z;
   const ta = document.createElement('textarea');
   ta.className = 'text-editor';
   const pos = existing ? [existing.x, existing.y] : at;
@@ -1227,9 +1401,13 @@ window.addEventListener('keydown', (e) => {
     state.spaceDown = true;
     canvas.style.cursor = 'grab';
   } else if (!mod) {
-    const map = { p: 'pen', h: 'highlighter', e: 'eraser', v: 'select', t: 'text' };
+    const map = { p: 'pen', s: 'shape', e: 'eraser', v: 'select', t: 'text' };
     if (board.mathMode) map.m = 'math';
-    if (map[e.key.toLowerCase()]) setTool(map[e.key.toLowerCase()]);
+    if (e.key.toLowerCase() === 'h') {
+      state.brush = 'highlighter';
+      setTool('pen');
+      refreshStyleUI();
+    } else if (map[e.key.toLowerCase()]) setTool(map[e.key.toLowerCase()]);
     if (e.key === '=' || e.key === '+') zoomAt(viewW / 2, viewH / 2, cam.z * 1.25);
     if (e.key === '-') zoomAt(viewW / 2, viewH / 2, cam.z / 1.25);
     if (e.key === '0') zoomAt(viewW / 2, viewH / 2, 1);
@@ -1284,47 +1462,210 @@ function setTool(tool) {
   canvas.style.cursor = tool === 'hand' ? 'grab' : tool === 'text' ? 'text' : tool === 'select' ? 'default' : 'crosshair';
   requestRender();
 }
-document.querySelectorAll('.tool').forEach((b) => b.addEventListener('click', () => setTool(b.dataset.tool)));
+document.querySelectorAll('.tool').forEach((b) =>
+  b.addEventListener('click', () => {
+    const t = b.dataset.tool;
+    // tapping the active draw/shape tool again opens the style panel (Ziteboard-style)
+    if (state.tool === t && (t === 'pen' || t === 'shape')) toggleStylePop();
+    else {
+      setTool(t);
+      closeStylePop();
+    }
+  }),
+);
 
-function buildColors() {
-  const wrap = $('#colors');
-  wrap.innerHTML = '';
-  for (const c of COLORS) {
-    const b = document.createElement('button');
-    b.className = 'swatch' + (c === 'ink' ? ' ink' : '') + (c === state.color ? ' active' : '');
-    b.title = c === 'ink' ? 'Ink (black on light boards, white on dark)' : c;
-    if (c !== 'ink') b.style.background = c;
-    b.addEventListener('click', () => {
-      state.color = c;
-      if (state.selection.size) {
-        checkpoint();
-        for (const it of state.selection) it.color = c;
-        afterChange();
-      }
-      if (state.tool === 'eraser' || state.tool === 'hand' || state.tool === 'select') {
-        if (!state.selection.size) setTool('pen');
-      }
-      buildColors();
-    });
-    wrap.appendChild(b);
-  }
+/* =========================================================
+   Style panel: brushes, size, opacity, color, shapes
+   ========================================================= */
+const stylePop = $('#stylePop');
+const sizeRange = $('#sizeRange');
+const opRange = $('#opRange');
+
+function swatchCss(c) {
+  return c === 'ink' ? 'conic-gradient(#18181b 0 50%, #f4f4f6 50% 100%)' : c;
 }
-function buildSizes() {
-  const wrap = $('#sizes');
-  wrap.innerHTML = '';
-  SIZES.forEach((s, i) => {
+
+function setColor(c) {
+  state.color = c;
+  if (state.selection.size) {
+    checkpoint();
+    for (const it of state.selection) {
+      it.color = c;
+      touch(it);
+    }
+    afterChange();
+  } else if (!['pen', 'shape', 'text'].includes(state.tool)) {
+    setTool('pen');
+  }
+  saveStyle();
+  refreshStyleUI();
+}
+
+function buildStylePop() {
+  const brushRow = $('#brushRow');
+  for (const [key, label] of BRUSHES) {
     const b = document.createElement('button');
-    b.className = 'size-btn' + (s === state.size ? ' active' : '');
-    b.title = ['Thin', 'Medium', 'Thick'][i];
-    const dot = document.createElement('span');
-    dot.style.width = dot.style.height = 4 + i * 4 + 'px';
-    b.appendChild(dot);
+    b.className = 'icon-opt';
+    b.dataset.brush = key;
+    b.title = label;
+    b.innerHTML = svgIcon(key) + `<span>${label}</span>`;
     b.addEventListener('click', () => {
-      state.size = s;
-      buildSizes();
+      state.brush = key;
+      setTool('pen');
+      saveStyle();
+      refreshStyleUI();
     });
-    wrap.appendChild(b);
+    brushRow.appendChild(b);
+  }
+  const shapeRow = $('#shapeRow');
+  for (const [key, label] of SHAPES) {
+    const b = document.createElement('button');
+    b.className = 'icon-opt';
+    b.dataset.shape = key;
+    b.title = label;
+    b.innerHTML = svgIcon(key) + `<span>${label}</span>`;
+    b.addEventListener('click', () => {
+      state.shapeKind = key;
+      setTool('shape');
+      saveStyle();
+      refreshStyleUI();
+    });
+    shapeRow.appendChild(b);
+  }
+  const grid = $('#swatchGrid');
+  for (const c of PALETTE) {
+    const b = document.createElement('button');
+    b.className = 'sw';
+    b.dataset.color = c;
+    b.title = c === 'ink' ? 'Ink: black on light boards, white on dark' : c;
+    b.style.background = swatchCss(c);
+    b.addEventListener('click', () => setColor(c));
+    grid.appendChild(b);
+  }
+  // custom color picker
+  const custom = document.createElement('label');
+  custom.className = 'sw custom';
+  custom.title = 'Custom color';
+  const input = document.createElement('input');
+  input.type = 'color';
+  input.value = '#3a6ea5';
+  input.addEventListener('change', () => {
+    const c = input.value;
+    state.recents = [c, ...state.recents.filter((x) => x !== c)].slice(0, 6);
+    setColor(c);
   });
+  custom.appendChild(input);
+  grid.appendChild(custom);
+
+  sizeRange.addEventListener('input', () => {
+    state.size = parseFloat(sizeRange.value);
+    if (state.selection.size) {
+      for (const it of state.selection) if (it.t === 'shape') { it.size = state.size / cam.z; touch(it); }
+      scheduleSave();
+      requestRender();
+    }
+    saveStyle();
+    refreshStyleUI();
+  });
+  opRange.addEventListener('input', () => {
+    state.opacity = parseInt(opRange.value, 10) / 100;
+    if (state.selection.size) {
+      for (const it of state.selection) if (it.t === 'ink' || it.t === 'shape') it.opacity = state.opacity;
+      scheduleSave();
+      requestRender();
+    }
+    saveStyle();
+    refreshStyleUI();
+  });
+  $('#styleBtn').addEventListener('click', toggleStylePop);
+}
+
+function refreshStyleUI() {
+  // toolbar buttons mirror the current brush / shape
+  $('#penTool').innerHTML = svgIcon(state.brush);
+  $('#shapeTool').innerHTML = svgIcon(state.shapeKind);
+  const dot = $('#styleBtn .style-dot');
+  const d = clamp(6 + state.size * 0.55, 8, 24);
+  dot.style.width = dot.style.height = d + 'px';
+  dot.style.background = swatchCss(state.color);
+  dot.style.opacity = Math.max(0.25, state.opacity);
+
+  document.querySelectorAll('#brushRow .icon-opt').forEach((b) =>
+    b.classList.toggle('active', b.dataset.brush === state.brush && state.tool !== 'shape'));
+  document.querySelectorAll('#shapeRow .icon-opt').forEach((b) =>
+    b.classList.toggle('active', b.dataset.shape === state.shapeKind && state.tool === 'shape'));
+  document.querySelectorAll('#swatchGrid .sw[data-color]').forEach((b) =>
+    b.classList.toggle('active', b.dataset.color === state.color));
+
+  const recent = $('#recentRow');
+  recent.innerHTML = '';
+  if (state.recents.length) {
+    const lab = document.createElement('span');
+    lab.textContent = 'Recent';
+    recent.appendChild(lab);
+    for (const c of state.recents) {
+      const b = document.createElement('button');
+      b.className = 'sw small' + (c === state.color ? ' active' : '');
+      b.style.background = c;
+      b.title = c;
+      b.addEventListener('click', () => setColor(c));
+      recent.appendChild(b);
+    }
+  }
+
+  sizeRange.value = state.size;
+  opRange.value = Math.round(state.opacity * 100);
+  $('#sizeOut').textContent = (+state.size).toFixed(state.size % 1 ? 1 : 0);
+  $('#opOut').textContent = Math.round(state.opacity * 100) + '%';
+  drawBrushPreview();
+}
+
+function drawBrushPreview() {
+  const c = $('#brushPreview');
+  if (stylePop.classList.contains('hidden')) return;
+  const w = c.clientWidth || 280;
+  const h = c.clientHeight || 64;
+  const r = window.devicePixelRatio || 1;
+  c.width = w * r;
+  c.height = h * r;
+  const g = c.getContext('2d');
+  g.setTransform(r, 0, 0, r, 0, 0);
+  g.fillStyle = PAPERS[board.paper].color;
+  g.fillRect(0, 0, w, h);
+  const sample = { t: 'ink', brush: state.brush, color: state.color, size: state.size, opacity: state.opacity, pen: false, pts: [] };
+  if (state.tool === 'shape') {
+    const s = shapePoints(state.shapeKind, [w / 2 - 50, h / 2 - 20], [w / 2 + 50, h / 2 + 20]);
+    drawItem(g, { t: 'shape', kind: state.shapeKind, color: state.color, size: Math.min(state.size, 14), opacity: state.opacity, ...s });
+    return;
+  }
+  for (let i = 0; i <= 60; i++) {
+    const t = i / 60;
+    const x = 24 + t * (w - 48);
+    const y = h / 2 + Math.sin(t * Math.PI * 2) * (h * 0.22);
+    sample.pts.push([x, y, 0.5]);
+  }
+  sample.size = Math.min(state.size, 16);
+  const p = outlinePath(getStroke(sample.pts, strokeOptions(sample, true)));
+  if (p) fillInk(g, sample, p);
+}
+
+function positionStylePop() {
+  const tb = $('#toolbar').getBoundingClientRect();
+  const btn = $('#styleBtn').getBoundingClientRect();
+  const pw = stylePop.offsetWidth || 300;
+  const ph = stylePop.offsetHeight || 440;
+  stylePop.style.left = clamp(btn.left + btn.width / 2 - pw / 2, 10, viewW - pw - 10) + 'px';
+  stylePop.style.top = Math.max(10, tb.top - ph - 12) + 'px';
+}
+function toggleStylePop() {
+  if (stylePop.classList.contains('hidden')) {
+    stylePop.classList.remove('hidden');
+    positionStylePop();
+    refreshStyleUI();
+  } else closeStylePop();
+}
+function closeStylePop() {
+  stylePop.classList.add('hidden');
 }
 
 $('#undoBtn').addEventListener('click', undo);
@@ -1375,49 +1716,117 @@ function thumbnail(b, w = 108, h = 80) {
   return c;
 }
 
-function renderBoardList() {
-  const list = $('#boardList');
-  list.innerHTML = '';
-  const sorted = [...db.boards].sort((a, b) => b.updated - a.updated);
+const HOME_ICONS = {
+  rename: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
+  copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 00-1-1H5a1 1 0 00-1 1v10a1 1 0 001 1h3"/>',
+  trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+};
+function timeAgo(t) {
+  const s = Math.round((Date.now() - t) / 1000);
+  if (s < 60) return 'Just now';
+  if (s < 3600) return Math.floor(s / 60) + 'm ago';
+  if (s < 86400) return Math.floor(s / 3600) + 'h ago';
+  if (s < 86400 * 7) return Math.floor(s / 86400) + 'd ago';
+  return new Date(t).toLocaleDateString([], { month: 'short', day: 'numeric' });
+}
+
+function renderHome() {
+  const grid = $('#homeGrid');
+  const q = $('#homeSearch').value.trim().toLowerCase();
+  grid.innerHTML = '';
+  const sorted = [...db.boards].sort((a, b) => b.updated - a.updated).filter((b) => !q || b.name.toLowerCase().includes(q));
+  $('#homeCount').textContent = db.boards.length + (db.boards.length === 1 ? ' board' : ' boards');
+
+  if (!q) {
+    const add = document.createElement('button');
+    add.className = 'card card-new';
+    add.innerHTML = '<span class="plus">+</span><span>New board</span>';
+    add.addEventListener('click', () => openBoardDialog(null));
+    grid.appendChild(add);
+  }
   for (const b of sorted) {
-    const row = document.createElement('div');
-    row.className = 'board-item' + (b.id === board.id ? ' current' : '');
+    const card = document.createElement('div');
+    card.className = 'card';
     const th = document.createElement('div');
-    th.className = 'board-thumb';
-    th.appendChild(thumbnail(b));
+    th.className = 'card-thumb';
+    th.appendChild(thumbnail(b, 320, 200));
+    const foot = document.createElement('div');
+    foot.className = 'card-foot';
     const meta = document.createElement('div');
-    meta.className = 'board-meta';
+    meta.className = 'card-meta';
     const name = document.createElement('b');
     name.textContent = b.name;
     const when = document.createElement('small');
-    when.textContent = new Date(b.updated).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    when.textContent = timeAgo(b.updated);
     meta.append(name, when);
-    const del = document.createElement('button');
-    del.className = 'board-del';
-    del.title = 'Delete board';
-    del.innerHTML = '<svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>';
-    del.addEventListener('click', (e) => {
-      e.stopPropagation();
+    const acts = document.createElement('div');
+    acts.className = 'card-acts';
+    const mk = (icon, title, fn) => {
+      const btn = document.createElement('button');
+      btn.title = title;
+      btn.innerHTML = `<svg viewBox="0 0 24 24">${HOME_ICONS[icon]}</svg>`;
+      btn.addEventListener('click', (e) => { e.stopPropagation(); fn(); });
+      acts.appendChild(btn);
+    };
+    mk('rename', 'Rename', () => {
+      const input = document.createElement('input');
+      input.className = 'card-rename';
+      input.value = b.name;
+      name.replaceWith(input);
+      input.focus();
+      input.select();
+      const done = () => {
+        b.name = input.value.trim() || b.name;
+        b.updated = Date.now();
+        dirty = true;
+        saveNow();
+        if (b.id === board.id) applyBoardChrome();
+        renderHome();
+      };
+      input.addEventListener('click', (e) => e.stopPropagation());
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') input.blur(); if (e.key === 'Escape') { input.value = b.name; input.blur(); } });
+      input.addEventListener('blur', done);
+    });
+    mk('copy', 'Duplicate', () => {
+      const c = JSON.parse(JSON.stringify(b));
+      c.id = uid();
+      c.name = b.name + ' copy';
+      c.updated = Date.now();
+      db.boards.push(c);
+      dirty = true;
+      saveNow();
+      renderHome();
+    });
+    mk('trash', 'Delete', () => {
       if (!confirm(`Delete “${b.name}”? This can’t be undone.`)) return;
       db.boards = db.boards.filter((x) => x.id !== b.id);
       if (!db.boards.length) db.boards.push(newBoard({ name: 'My first board' }));
       if (b.id === board.id) switchBoard(db.boards[0].id);
-      store(LS_BOARDS, db);
-      renderBoardList();
+      dirty = true;
+      saveNow();
+      renderHome();
     });
-    row.append(th, meta, del);
-    row.addEventListener('click', () => {
+    foot.append(meta, acts);
+    card.append(th, foot);
+    card.addEventListener('click', () => {
       switchBoard(b.id);
-      closeDrawer();
+      closeHome();
     });
-    list.appendChild(row);
+    grid.appendChild(card);
+  }
+  if (q && !sorted.length) {
+    const none = document.createElement('p');
+    none.className = 'home-empty';
+    none.textContent = 'No boards match “' + q + '”';
+    grid.appendChild(none);
   }
 }
 
 function switchBoard(id) {
   closeTextEditor();
   closeMathPanel();
-  store(LS_BOARDS, db);
+  dirty = true;
+  saveNow();
   board = db.boards.find((b) => b.id === id) || db.boards[0];
   db.current = board.id;
   cam = board.cam;
@@ -1444,17 +1853,24 @@ function applyBoardChrome() {
   if (!board.mathMode) closeMathPanel();
 }
 
-function openDrawer() {
-  renderBoardList();
-  $('#drawer').classList.remove('hidden');
-  $('#drawerScrim').classList.remove('hidden');
+function openHome() {
+  closeTextEditor();
+  closeMathPanel();
+  closeStylePop();
+  dirty = true;
+  saveNow();
+  $('#homeSearch').value = '';
+  renderHome();
+  document.body.classList.add('on-home');
+  $('#home').classList.remove('hidden');
 }
-function closeDrawer() {
-  $('#drawer').classList.add('hidden');
-  $('#drawerScrim').classList.add('hidden');
+function closeHome() {
+  $('#home').classList.add('hidden');
+  document.body.classList.remove('on-home');
+  requestRender();
 }
-$('#boardsBtn').addEventListener('click', openDrawer);
-$('#drawerScrim').addEventListener('click', closeDrawer);
+$('#boardsBtn').addEventListener('click', openHome);
+$('#homeSearch').addEventListener('input', renderHome);
 
 /* =========================================================
    Board dialog (new + edit)
@@ -1508,7 +1924,7 @@ function buildBoardChips() {
 
 function openBoardDialog(target) {
   editingBoard = target;
-  const src = target || { name: '', bg: 'grid', paper: 'white', snap: 'hold', infinite: true, gridSnap: false, mathMode: true };
+  const src = target || { name: '', bg: 'grid', paper: 'white', snap: 'hold', infinite: true, gridSnap: false, mathMode: true, mathAuto: true };
   draft = { bg: src.bg, paper: src.paper };
   $('#boardDialogTitle').textContent = target ? 'Board settings' : 'New board';
   $('#boardOkBtn').textContent = target ? 'Save' : 'Create';
@@ -1517,6 +1933,7 @@ function openBoardDialog(target) {
   boardForm.infinite.checked = src.infinite;
   boardForm.gridSnap.checked = src.gridSnap;
   boardForm.mathMode.checked = !!src.mathMode;
+  boardForm.mathAuto.checked = src.mathAuto !== false;
   buildBoardChips();
   boardDialog.showModal();
 }
@@ -1531,6 +1948,7 @@ boardDialog.addEventListener('close', () => {
     infinite: boardForm.infinite.checked,
     gridSnap: boardForm.gridSnap.checked,
     mathMode: boardForm.mathMode.checked,
+    mathAuto: boardForm.mathAuto.checked,
   };
   if (editingBoard) {
     Object.assign(editingBoard, values);
@@ -1546,7 +1964,7 @@ boardDialog.addEventListener('close', () => {
     b.cam = { x: viewW / 2, y: viewH / 2, z: 1 };
     db.boards.push(b);
     switchBoard(b.id);
-    closeDrawer();
+    closeHome();
     toast('New board ready ✨');
   }
 });
@@ -1947,7 +2365,7 @@ function rasterizeStrokes(items) {
 const DEFAULT_MATH_URL = 'https://eocxwmapxzpodifcbndz.supabase.co/functions/v1/read-math';
 const DEFAULT_MATH_KEY = 'sb_publishable_0G45RuhkTt8U9r2Ot3z_sg_17t1wC7L';
 
-async function readHandwriting(image) {
+async function readHandwriting(image, mode = 'lasso') {
   const custom = (prefs.mathUrl || '').trim();
   const url = custom || DEFAULT_MATH_URL;
   const key = custom ? (prefs.mathKey || '').trim() : DEFAULT_MATH_KEY;
@@ -1958,7 +2376,7 @@ async function readHandwriting(image) {
       headers.Authorization = 'Bearer ' + key;
       headers.apikey = key;
     }
-    const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ image }) });
+    const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ image, mode }) });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.latex) throw new Error(data.error || 'HTTP ' + res.status);
     return { latex: data.latex };
@@ -2143,10 +2561,492 @@ $('#mpRetry').addEventListener('click', runReader);
 $('#mpClose').addEventListener('click', closeMathPanel);
 
 /* =========================================================
+   Auto math: pause after writing → handwriting becomes math
+   ========================================================= */
+let pendingInk = [];
+let autoTimer = null;
+let autoBusy = null; // { bounds } while the reader works
+
+function queueAutoMath(item) {
+  if (!board.mathMode || board.mathAuto === false) return;
+  if (item.t !== 'ink' || isHighlighter(item)) return;
+  // a stroke far away from the current group starts a new group
+  if (pendingInk.length) {
+    const g = strokesBounds(pendingInk);
+    const b = itemBounds(item);
+    const lineH = Math.max(g.y1 - g.y0, 40 / cam.z);
+    const far = b.x0 > g.x1 + lineH * 2.5 || b.x1 < g.x0 - lineH * 2.5 || b.y0 > g.y1 + lineH * 1.2 || b.y1 < g.y0 - lineH * 1.2;
+    if (far) {
+      const prev = pendingInk;
+      pendingInk = [];
+      autoConvert(prev);
+    }
+  }
+  pendingInk.push(item);
+  clearTimeout(autoTimer);
+  autoTimer = setTimeout(() => {
+    const group = pendingInk;
+    pendingInk = [];
+    autoConvert(group);
+  }, 1500);
+}
+
+async function autoConvert(group) {
+  group = group.filter((it) => board.items.includes(it));
+  if (!group.length) return;
+  const boardAtStart = board;
+  const bounds = strokesBounds(group);
+  autoBusy = { bounds };
+  requestRender();
+  const res = await readHandwriting(rasterizeStrokes(group), 'auto');
+  autoBusy = null;
+  requestRender();
+  if (board !== boardAtStart || !group.every((it) => board.items.includes(it))) return; // changed meanwhile
+  if (!res.latex) {
+    if (res.error && !autoConvert.warned) {
+      autoConvert.warned = true;
+      toast(res.error === 'nourl' ? 'Add the AI math reader in Settings to auto-convert' : 'Math reader unavailable (' + res.error + ')');
+    }
+    return;
+  }
+  const latex = res.latex.trim();
+  if (!latex || /^none$/i.test(latex)) return; // a drawing, not math
+  const MJ = await loadMathJax();
+  if (MJ) {
+    try { texToSvg(MJ, latex); } catch { return; } // unreadable LaTeX → keep the ink
+  }
+  checkpoint();
+  const ink = group[0];
+  const item = {
+    t: 'math', latex, x: bounds.x0, y: bounds.y0,
+    size: clamp((bounds.y1 - bounds.y0) / 1.6, 14 / cam.z, 600),
+    color: ink.color || 'ink',
+  };
+  board.items = board.items.filter((it) => !group.includes(it));
+  board.items.push(item);
+  const [, h] = mathSize(item);
+  item.y = (bounds.y0 + bounds.y1) / 2 - h / 2;
+  touch(item);
+  afterChange();
+  showMathChip(item);
+}
+
+const mathChip = $('#mathChip');
+let chipItem = null;
+let chipTimer = null;
+function showMathChip(item) {
+  chipItem = item;
+  placeMathChip();
+  mathChip.classList.remove('hidden');
+  clearTimeout(chipTimer);
+  chipTimer = setTimeout(hideMathChip, 6000);
+}
+function placeMathChip() {
+  if (!chipItem) return;
+  const b = itemBounds(chipItem);
+  const [x, y] = toScreen(b.x1, b.y0);
+  mathChip.style.left = clamp(x + 10, 8, viewW - 100) + 'px';
+  mathChip.style.top = clamp(y - 6, 70, viewH - 120) + 'px';
+}
+function hideMathChip() {
+  chipItem = null;
+  mathChip.classList.add('hidden');
+}
+mathChip.addEventListener('click', () => {
+  if (chipItem) openGraph(chipItem.latex);
+  hideMathChip();
+});
+$('#selGraphBtn').addEventListener('click', () => {
+  const only = [...state.selection][0];
+  if (only && only.t === 'math') openGraph(only.latex);
+});
+
+/* =========================================================
+   Graphing calculator (floating, pin-able)
+   ========================================================= */
+const graphEl = $('#graph');
+const gCanvas = $('#graphCanvas');
+const GRAPH_COLORS = ['#3a6ea5', '#c8553d', '#6a994e', '#5e548e', '#e08e45', '#2a9d8f'];
+let graphPinned = false;
+let gView = { cx: 0, cy: 0, scale: 40 }; // px per unit
+let gExprs = [];
+
+// LaTeX (or plain typing) → math.js syntax
+function latexToMath(src) {
+  let t = String(src)
+    .replace(/\\left|\\right|\\displaystyle/g, '')
+    .replace(/\\[,;:! ]|\\quad|\\qquad/g, ' ')
+    .replace(/\\cdot|\\times/g, '*')
+    .replace(/\\div/g, '/')
+    .replace(/\\pi/g, 'pi')
+    .replace(/\\theta/g, 'theta')
+    .replace(/\\infty/g, 'Infinity')
+    .replace(/\\ln/g, 'log')
+    .replace(/\\log/g, 'log10')
+    .replace(/\\(arcsin|arccos|arctan)/g, (m, f) => 'a' + f.slice(3))
+    .replace(/\\(sin|cos|tan|sec|csc|cot|exp|abs)/g, '$1')
+    .replace(/\\operatorname\{([^}]*)\}/g, '$1')
+    .replace(/_\{[^{}]*\}|_[A-Za-z0-9]/g, '');
+  for (let i = 0; i < 20; i++) {
+    const before = t;
+    t = t
+      .replace(/\\[dt]?frac\{([^{}]*)\}\{([^{}]*)\}/g, '(($1)/($2))')
+      .replace(/\\sqrt\[([^\]]*)\]\{([^{}]*)\}/g, 'nthRoot(($2),($1))')
+      .replace(/\\sqrt\{([^{}]*)\}/g, 'sqrt($1)')
+      .replace(/\^\{([^{}]*)\}/g, '^($1)')
+      .replace(/\|([^|]*)\|/g, 'abs($1)');
+    if (t === before) break;
+  }
+  t = t.replace(/[{}]/g, (b) => (b === '{' ? '(' : ')')).replace(/\\/g, '');
+  // "sin x" → "sin(x)"
+  t = t.replace(/\b(asin|acos|atan|sin|cos|tan|sec|csc|cot|log10|log|sqrt|exp|abs)\s+([a-z0-9.]+)/g, '$1($2)');
+  return t.trim();
+}
+
+// one source line → curves to draw
+function compileExpr(src) {
+  const m = window.math;
+  const s = latexToMath(src);
+  if (!s) return [];
+  const parts = s.split('=');
+  const mk = (e) => {
+    const code = m.compile(e);
+    return (x) => {
+      const v = code.evaluate({ x });
+      return typeof v === 'number' ? v : NaN;
+    };
+  };
+  if (parts.length === 1) return [{ f: mk(s) }];
+  if (parts.length !== 2) throw new Error('Too many = signs');
+  const [l, r] = parts.map((p) => p.trim());
+  if (/^y$/.test(l) || /^[a-z]\(x\)$/.test(l)) return [{ f: mk(r) }];
+  if (/^y$/.test(r)) return [{ f: mk(l) }];
+  // an equation in x: plot both sides, where they cross = the solutions
+  return [{ f: mk(l) }, { f: mk(r), dashed: true }];
+}
+
+function niceStep(raw) {
+  const p = Math.pow(10, Math.floor(Math.log10(raw)));
+  const n = raw / p;
+  return (n < 1.5 ? 1 : n < 3.5 ? 2 : n < 7.5 ? 5 : 10) * p;
+}
+const fmtNum = (v) => +v.toPrecision(10) + '';
+
+function drawGraph() {
+  if (graphEl.classList.contains('hidden')) return;
+  const w = gCanvas.clientWidth;
+  const h = gCanvas.clientHeight;
+  const r = window.devicePixelRatio || 1;
+  if (gCanvas.width !== Math.round(w * r) || gCanvas.height !== Math.round(h * r)) {
+    gCanvas.width = Math.round(w * r);
+    gCanvas.height = Math.round(h * r);
+  }
+  const g = gCanvas.getContext('2d');
+  g.setTransform(r, 0, 0, r, 0, 0);
+  g.fillStyle = '#fff';
+  g.fillRect(0, 0, w, h);
+  const { cx, cy, scale } = gView;
+  const sx = (x) => w / 2 + (x - cx) * scale;
+  const sy = (y) => h / 2 - (y - cy) * scale;
+  const xMin = cx - w / 2 / scale, xMax = cx + w / 2 / scale;
+  const yMin = cy - h / 2 / scale, yMax = cy + h / 2 / scale;
+
+  // grid
+  const step = niceStep(70 / scale);
+  g.lineWidth = 1;
+  g.font = '10.5px ' + getComputedStyle(document.body).fontFamily;
+  for (let x = Math.ceil(xMin / (step / 5)) * (step / 5); x <= xMax; x += step / 5) {
+    const major = Math.abs(x / step - Math.round(x / step)) < 1e-6;
+    g.strokeStyle = major ? 'rgba(24,24,27,0.1)' : 'rgba(24,24,27,0.04)';
+    g.beginPath(); g.moveTo(Math.round(sx(x)) + 0.5, 0); g.lineTo(Math.round(sx(x)) + 0.5, h); g.stroke();
+  }
+  for (let y = Math.ceil(yMin / (step / 5)) * (step / 5); y <= yMax; y += step / 5) {
+    const major = Math.abs(y / step - Math.round(y / step)) < 1e-6;
+    g.strokeStyle = major ? 'rgba(24,24,27,0.1)' : 'rgba(24,24,27,0.04)';
+    g.beginPath(); g.moveTo(0, Math.round(sy(y)) + 0.5); g.lineTo(w, Math.round(sy(y)) + 0.5); g.stroke();
+  }
+  // axes + labels
+  g.strokeStyle = 'rgba(24,24,27,0.55)';
+  g.lineWidth = 1.2;
+  g.beginPath();
+  g.moveTo(sx(0), 0); g.lineTo(sx(0), h);
+  g.moveTo(0, sy(0)); g.lineTo(w, sy(0));
+  g.stroke();
+  g.fillStyle = 'rgba(24,24,27,0.5)';
+  g.textAlign = 'center';
+  g.textBaseline = 'top';
+  const ly = clamp(sy(0) + 4, 4, h - 14);
+  for (let x = Math.ceil(xMin / step) * step; x <= xMax; x += step) {
+    if (Math.abs(x) > step / 2) g.fillText(fmtNum(x), sx(x), ly);
+  }
+  g.textAlign = 'right';
+  g.textBaseline = 'middle';
+  const lx = clamp(sx(0) - 4, 22, w - 4);
+  for (let y = Math.ceil(yMin / step) * step; y <= yMax; y += step) {
+    if (Math.abs(y) > step / 2) g.fillText(fmtNum(y), lx, sy(y));
+  }
+
+  // curves
+  const n = Math.ceil(w * 1.5);
+  for (const ex of gExprs) {
+    ex.dots = [];
+    if (!ex.curves) continue;
+    ex.curves.forEach((cv, ci) => {
+      g.strokeStyle = ex.color;
+      g.lineWidth = 2.2;
+      g.setLineDash(cv.dashed ? [6, 5] : []);
+      g.beginPath();
+      let pen = false;
+      let prevY = null;
+      const ys = [];
+      for (let i = 0; i <= n; i++) {
+        const x = xMin + ((xMax - xMin) * i) / n;
+        let y;
+        try { y = cv.f(x); } catch { y = NaN; }
+        ys.push(y);
+        const py = sy(y);
+        const ok = isFinite(y) && Math.abs(py) < h * 20;
+        const jump = prevY !== null && Math.abs(py - prevY) > h * 2;
+        if (ok && pen && !jump) g.lineTo(sx(x), py);
+        else if (ok) g.moveTo(sx(x), py);
+        pen = ok;
+        prevY = ok ? py : null;
+      }
+      g.stroke();
+      g.setLineDash([]);
+      cv.samples = ys;
+      // x-intercepts of single curves
+      if (ex.curves.length === 1) {
+        for (let i = 1; i <= n; i++) {
+          const a = ys[i - 1], b = ys[i];
+          if (isFinite(a) && isFinite(b) && (a === 0 || a * b < 0) && Math.abs(a - b) < (yMax - yMin)) {
+            const x = xMin + ((xMax - xMin) * (i - 1 + a / (a - b))) / n;
+            ex.dots.push([x, 0]);
+          }
+        }
+      }
+      void ci;
+    });
+    // both sides of an equation: mark where they meet (the solutions)
+    if (ex.curves && ex.curves.length === 2 && ex.curves[0].samples && ex.curves[1].samples) {
+      const A = ex.curves[0].samples, B = ex.curves[1].samples;
+      for (let i = 1; i <= n; i++) {
+        const d0 = A[i - 1] - B[i - 1], d1 = A[i] - B[i];
+        if (isFinite(d0) && isFinite(d1) && (d0 === 0 || d0 * d1 < 0)) {
+          const t = d0 / (d0 - d1);
+          const x = xMin + ((xMax - xMin) * (i - 1 + t)) / n;
+          const y = A[i - 1] + (A[i] - A[i - 1]) * t;
+          ex.dots.push([x, y]);
+        }
+      }
+    }
+    g.textAlign = 'left';
+    g.textBaseline = 'bottom';
+    for (const [x, y] of ex.dots.slice(0, 12)) {
+      g.fillStyle = '#fff';
+      g.strokeStyle = ex.color;
+      g.lineWidth = 2;
+      g.beginPath(); g.arc(sx(x), sy(y), 4.5, 0, Math.PI * 2); g.fill(); g.stroke();
+      g.fillStyle = 'rgba(24,24,27,0.75)';
+      g.fillText(`(${+x.toFixed(3)}, ${+y.toFixed(3)})`, sx(x) + 7, sy(y) - 5);
+    }
+  }
+}
+
+function renderGraphList() {
+  const list = $('#graphList');
+  list.innerHTML = '';
+  gExprs.forEach((ex, i) => {
+    const row = document.createElement('div');
+    row.className = 'g-row' + (ex.error ? ' bad' : '');
+    const dot = document.createElement('span');
+    dot.className = 'g-dot';
+    dot.style.background = ex.color;
+    const input = document.createElement('input');
+    input.value = ex.src;
+    input.placeholder = 'y = x^2 - 4';
+    input.spellcheck = false;
+    input.autocomplete = 'off';
+    input.addEventListener('input', () => {
+      ex.src = input.value;
+      compileOne(ex);
+      row.classList.toggle('bad', !!ex.error);
+      row.title = ex.error || '';
+      drawGraph();
+    });
+    input.addEventListener('keydown', (e) => e.stopPropagation());
+    const del = document.createElement('button');
+    del.className = 'mini';
+    del.title = 'Remove';
+    del.innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+    del.addEventListener('click', () => {
+      gExprs.splice(i, 1);
+      renderGraphList();
+      drawGraph();
+    });
+    row.title = ex.error || '';
+    row.append(dot, input, del);
+    list.appendChild(row);
+  });
+}
+
+function compileOne(ex) {
+  ex.error = null;
+  ex.curves = null;
+  if (!ex.src.trim()) return;
+  try {
+    ex.curves = compileExpr(ex.src);
+    ex.curves.forEach((c) => c.f(0.123)); // surface undefined-variable errors now
+  } catch (e) {
+    ex.curves = null;
+    ex.error = (e && e.message) || 'Can’t graph that';
+  }
+}
+
+async function openGraph(src) {
+  graphEl.classList.remove('hidden');
+  if (!graphEl.style.left) {
+    graphEl.style.left = Math.max(12, viewW - 380 - 20) + 'px';
+    graphEl.style.top = '84px';
+  }
+  const m = await loadMath();
+  if (!m) {
+    toast('The graphing calculator needs internet the first time');
+    return;
+  }
+  if (src !== undefined && src !== null) {
+    const ex = { src, color: GRAPH_COLORS[gExprs.length % GRAPH_COLORS.length] };
+    gExprs.push(ex);
+    compileOne(ex);
+    if (ex.error) toast('Couldn’t graph that one: ' + ex.error);
+    fitGraphTo(ex);
+  } else if (!gExprs.length) {
+    gExprs.push({ src: '', color: GRAPH_COLORS[0] });
+  }
+  renderGraphList();
+  drawGraph();
+}
+
+// zoom to show the interesting part (roots / intersections)
+function fitGraphTo(ex) {
+  gView = { cx: 0, cy: 0, scale: 40 };
+  if (!ex.curves) return;
+  const w = gCanvas.clientWidth || 340;
+  const h = gCanvas.clientHeight || 240;
+  const xs = [];
+  const f = ex.curves[0].f;
+  const g2 = ex.curves[1] && ex.curves[1].f;
+  let prev = null;
+  for (let x = -50; x <= 50; x += 0.05) {
+    let v;
+    try { v = g2 ? f(x) - g2(x) : f(x); } catch { v = NaN; }
+    if (prev !== null && isFinite(v) && isFinite(prev) && prev * v <= 0) xs.push(x);
+    prev = v;
+  }
+  if (!xs.length) return;
+  const lo = Math.min(...xs, 0), hi = Math.max(...xs, 0);
+  const span = Math.max(hi - lo, 4) * 1.6;
+  const cx = (lo + hi) / 2;
+  let ys = [];
+  for (let x = cx - span / 2; x <= cx + span / 2; x += span / 60) {
+    try { const y = f(x); if (isFinite(y)) ys.push(y); } catch { /* skip */ }
+  }
+  ys = ys.sort((a, b) => a - b).slice(Math.floor(ys.length * 0.1), Math.ceil(ys.length * 0.9));
+  const ylo = Math.min(...ys, 0), yhi = Math.max(...ys, 0);
+  const scale = clamp(Math.min(w / span, h / Math.max((yhi - ylo) * 1.3, 2)), 2, 400);
+  gView = { cx, cy: (ylo + yhi) / 2, scale };
+}
+
+function closeGraph() {
+  graphEl.classList.add('hidden');
+}
+function setGraphPinned(on) {
+  graphPinned = on;
+  $('#graphPin').classList.toggle('on', on);
+  $('#graphPin').title = on ? 'Pinned: stays open while you draw' : 'Pin to screen (stays open while you draw)';
+}
+
+$('#graphBtn').addEventListener('click', () => {
+  if (graphEl.classList.contains('hidden')) openGraph();
+  else closeGraph();
+});
+$('#graphClose').addEventListener('click', closeGraph);
+$('#graphPin').addEventListener('click', () => {
+  setGraphPinned(!graphPinned);
+  toast(graphPinned ? '📌 Pinned: the graph stays open while you draw' : 'Unpinned: it hides when you go back to the board');
+});
+$('#graphHome').addEventListener('click', () => {
+  const ex = gExprs.find((e) => e.curves);
+  if (ex) fitGraphTo(ex);
+  else gView = { cx: 0, cy: 0, scale: 40 };
+  drawGraph();
+});
+$('#graphAdd').addEventListener('click', () => {
+  gExprs.push({ src: '', color: GRAPH_COLORS[gExprs.length % GRAPH_COLORS.length] });
+  renderGraphList();
+  const inputs = $('#graphList').querySelectorAll('input');
+  inputs[inputs.length - 1].focus();
+});
+
+// pan + zoom inside the graph
+(() => {
+  const pts = new Map();
+  let last = null;
+  gCanvas.addEventListener('pointerdown', (e) => {
+    gCanvas.setPointerCapture(e.pointerId);
+    pts.set(e.pointerId, [e.clientX, e.clientY]);
+    last = null;
+  });
+  gCanvas.addEventListener('pointermove', (e) => {
+    if (!pts.has(e.pointerId)) return;
+    pts.set(e.pointerId, [e.clientX, e.clientY]);
+    const p = [...pts.values()];
+    const c = p.length > 1 ? [(p[0][0] + p[1][0]) / 2, (p[0][1] + p[1][1]) / 2] : p[0];
+    const d = p.length > 1 ? dist(p[0], p[1]) : 0;
+    if (last && last.n === p.length) {
+      gView.cx -= (c[0] - last.c[0]) / gView.scale;
+      gView.cy += (c[1] - last.c[1]) / gView.scale;
+      if (p.length > 1 && last.d > 0) gView.scale = clamp(gView.scale * (d / last.d), 0.5, 5000);
+      drawGraph();
+    }
+    last = { c, d, n: p.length };
+  });
+  const up = (e) => { pts.delete(e.pointerId); last = null; };
+  gCanvas.addEventListener('pointerup', up);
+  gCanvas.addEventListener('pointercancel', up);
+  gCanvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const k = Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0025));
+    gView.scale = clamp(gView.scale * k, 0.5, 5000);
+    drawGraph();
+  }, { passive: false });
+  if (window.ResizeObserver) new ResizeObserver(() => drawGraph()).observe(gCanvas);
+})();
+
+// drag the panel by its header
+(() => {
+  const head = $('#graphHead');
+  let start = null;
+  head.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('button')) return;
+    const r = graphEl.getBoundingClientRect();
+    start = { x: e.clientX, y: e.clientY, left: r.left, top: r.top };
+    head.setPointerCapture(e.pointerId);
+  });
+  head.addEventListener('pointermove', (e) => {
+    if (!start) return;
+    graphEl.style.left = clamp(start.left + e.clientX - start.x, 4, window.innerWidth - graphEl.offsetWidth - 4) + 'px';
+    graphEl.style.top = clamp(start.top + e.clientY - start.y, 4, window.innerHeight - 60) + 'px';
+  });
+  head.addEventListener('pointerup', () => (start = null));
+})();
+
+/* =========================================================
    Boot
    ========================================================= */
-buildColors();
-buildSizes();
+buildStylePop();
+refreshStyleUI();
 buildCalc();
 updateUndoButtons();
 resize();
@@ -2156,6 +3056,7 @@ if (cam.x === 0 && cam.y === 0 && cam.z === 1 && !board.items.length) {
 }
 applyBoardChrome();
 setTool('pen');
+openHome(); // start on the home screen
 
 // for quick testing in the console
 window.slatenest = { get board() { return board; }, recognize, prefs };
