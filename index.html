@@ -25,11 +25,22 @@
 
   <!-- top right -->
   <div id="topRight" class="float">
+    <div id="peers" class="hidden"></div>
+    <button id="shareBtn" class="share-btn" title="Share with friends">
+      <svg viewBox="0 0 24 24"><path d="M12 15V3M8 7l4-4 4 4"/><path d="M5 12v7a2 2 0 002 2h10a2 2 0 002-2v-7"/></svg>
+      <span>Share</span>
+    </button>
+    <button id="helpBtn" class="icon-btn" title="Quick tour">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 114 2c-.9.6-1.5 1.1-1.5 2.3"/><path d="M12 17h.01"/></svg>
+    </button>
     <button id="historyBtn" class="icon-btn" title="Version history">
       <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 103-6.7"/><path d="M3 4v4h4"/><path d="M12 7v5l3 2"/></svg>
     </button>
     <button id="boardSettingsBtn" class="icon-btn" title="Board settings">
       <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/></svg>
+    </button>
+    <button class="icon-btn apps-btn" title="Era apps" data-apps>
+      <svg viewBox="0 0 24 24" class="dots"><circle cx="5" cy="5" r="1.7"/><circle cx="12" cy="5" r="1.7"/><circle cx="19" cy="5" r="1.7"/><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/><circle cx="5" cy="19" r="1.7"/><circle cx="12" cy="19" r="1.7"/><circle cx="19" cy="19" r="1.7"/></svg>
     </button>
     <button id="settingsBtn" class="icon-btn" title="Account settings">
       <svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>
@@ -38,6 +49,7 @@
 
   <!-- main toolbar -->
   <div id="toolbar" class="float">
+    <div id="toolbarGrip" title="Drag to move the toolbar"><span></span></div>
     <div class="group" id="tools">
       <button class="tool active" data-tool="pen" id="penTool" title="Draw (P) · tap again for brushes"></button>
       <button class="tool" data-tool="shape" id="shapeTool" title="Shapes (S) · tap again to choose"></button>
@@ -53,9 +65,6 @@
       <button class="tool hidden" data-tool="math" id="mathTool" title="Math lasso (M): circle handwriting to turn it into math">
         <svg viewBox="0 0 24 24"><path d="M17 5H7l5 7-5 7h10"/></svg>
       </button>
-      <button class="tool" data-tool="hand" title="Pan (space)">
-        <svg viewBox="0 0 24 24"><path d="M8 13V6a1.5 1.5 0 013 0v5M11 11V4.5a1.5 1.5 0 013 0V11M14 11V6a1.5 1.5 0 013 0v7c0 4-2.5 7-6 7s-5-2-6.5-4.5L3 12a1.5 1.5 0 012.5-1.5L8 13"/></svg>
-      </button>
     </div>
     <div class="divider"></div>
     <button id="styleBtn" class="style-btn" title="Brush, size, opacity & color"><span class="style-dot"></span></button>
@@ -66,6 +75,12 @@
       </button>
       <button id="redoBtn" class="icon-btn" title="Redo (Ctrl+Shift+Z)">
         <svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 000 12h3"/></svg>
+      </button>
+    </div>
+    <div class="divider"></div>
+    <div class="group">
+      <button id="physicsBtn" class="icon-btn" title="Physics sim: draw a ramp + a ball or box, then hit this">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="1.6"/><ellipse cx="12" cy="12" rx="9" ry="3.6"/><ellipse cx="12" cy="12" rx="9" ry="3.6" transform="rotate(60 12 12)"/><ellipse cx="12" cy="12" rx="9" ry="3.6" transform="rotate(-60 12 12)"/></svg>
       </button>
       <button id="graphBtn" class="icon-btn" title="Graphing calculator">
         <svg viewBox="0 0 24 24"><path d="M4 4v16h16"/><path d="M7 16c3-9 6-9 9-4s3 1 4-3"/></svg>
@@ -101,6 +116,10 @@
         </span></div>
       <div class="icon-row" id="shapeRow"></div>
     </div>
+    <div class="pop-section">
+      <div class="pop-label">3D</div>
+      <div class="icon-row six" id="solidRow"></div>
+    </div>
   </div>
 
   <!-- zoom -->
@@ -114,6 +133,8 @@
   <!-- selection menu -->
   <div id="selMenu" class="float hidden">
     <button id="selGraphBtn" class="hidden sel-graph" title="Graph this equation"><svg viewBox="0 0 24 24"><path d="M4 4v16h16"/><path d="M7 16c3-9 6-9 9-4s3 1 4-3"/></svg><span>Graph</span></button>
+    <button id="sel3dBtn" class="hidden sel-3d" title="Make it 3D"><svg viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg><span>3D</span></button>
+    <button id="selPhysBtn" class="hidden sel-3d" title="In physics sims: falls or stays pinned"><svg viewBox="0 0 24 24"><path d="M9 4h6l-1 6 3 3H7l3-3z"/><path d="M12 13v7"/></svg><span>Pinned</span></button>
     <button id="dupBtn" title="Duplicate"><svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 00-1-1H5a1 1 0 00-1 1v10a1 1 0 001 1h3"/></svg></button>
     <button id="delBtn" title="Delete"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>
   </div>
@@ -125,6 +146,10 @@
       <div class="home-actions">
         <input id="homeSearch" type="search" placeholder="Search boards" autocomplete="off" spellcheck="false">
         <button id="newBoardBtn" class="primary">New board</button>
+        <button id="homeAcct" class="icon-btn" title="Account"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg></button>
+        <button class="icon-btn apps-btn" title="Era apps" data-apps>
+      <svg viewBox="0 0 24 24" class="dots"><circle cx="5" cy="5" r="1.7"/><circle cx="12" cy="5" r="1.7"/><circle cx="19" cy="5" r="1.7"/><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/><circle cx="5" cy="19" r="1.7"/><circle cx="12" cy="19" r="1.7"/><circle cx="19" cy="19" r="1.7"/></svg>
+    </button>
       </div>
     </header>
     <div class="home-intro">
@@ -132,7 +157,7 @@
       <span id="homeCount"></span>
     </div>
     <div id="homeGrid" class="home-grid"></div>
-    <p class="fine">Boards save automatically on this device. Accounts &amp; sync are coming soon.</p>
+    <p class="fine">Boards save automatically. Sign in to sync them across devices and share with friends.</p>
   </section>
 
   <!-- board dialog (new + edit) -->
@@ -177,6 +202,26 @@
   <dialog id="settingsDialog">
     <form method="dialog" id="settingsForm">
       <h2>Settings</h2>
+      <div class="field" id="accountBox">Account
+        <div class="acct-out">
+          <input id="acctEmailInput" type="email" placeholder="Email" autocomplete="email">
+          <input id="acctPassInput" type="password" placeholder="Password (6+ characters)" autocomplete="current-password">
+          <div class="acct-btns">
+            <button type="button" id="acctSignIn" class="primary small">Sign in</button>
+            <button type="button" id="acctSignUp" class="ghost small">Create account</button>
+            <button type="button" id="acctMagic" class="ghost small">Email me a link</button>
+          </div>
+          <small>Sign in to sync boards across your iPad and laptop, and to share boards with friends.</small>
+        </div>
+        <div class="acct-in hidden">
+          <div class="acct-row"><span id="acctAvatar" class="peer big"></span><span><b id="acctEmail"></b><small>Boards sync automatically</small></span></div>
+          <div class="acct-btns">
+            <button type="button" id="acctSync" class="ghost small">Sync now</button>
+            <button type="button" id="acctSignOut" class="ghost small">Sign out</button>
+          </div>
+        </div>
+        <small id="acctMsg"></small>
+      </div>
       <div class="field">What are you drawing with?
         <div class="radio-list">
           <label><input type="radio" name="input" value="auto"><span><b>Auto-detect</b><small>Switches to Pencil mode the first time it sees an Apple Pencil</small></span></label>
@@ -282,6 +327,25 @@
     <p class="fine">Versions are saved automatically every couple of minutes while you work.</p>
   </aside>
 
+  <div id="solidPick" class="float pop-mini hidden"></div>
+
+  <!-- physics sim controls -->
+  <div id="simBar" class="float hidden">
+    <button id="simPlay" class="mini big" title="Pause"></button>
+    <button id="simReset" class="mini big" title="Reset"><svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 108-8"/><path d="M4 4v5h5"/></svg></button>
+    <button id="simSpeed" class="pill-toggle" title="Slow motion">1×</button>
+    <span class="sim-div"></span>
+    <button id="simForces" class="pill-toggle on" title="Show force arrows">Forces</button>
+    <button id="simFloor" class="pill-toggle on" title="Invisible floor at the bottom of the screen">Floor</button>
+    <select id="simGravity" title="Gravity">
+      <option value="earth">Earth g</option><option value="moon">Moon</option><option value="mars">Mars</option><option value="zero">Zero g</option>
+    </select>
+    <label class="sim-mu"><input id="simMu" type="range" min="0" max="1" step="0.05"><output id="simMuOut"></output></label>
+    <span class="sim-div"></span>
+    <button id="simKeep" class="ghost small" title="Keep where things landed">Keep</button>
+    <button id="simDone" class="primary small">Done</button>
+  </div>
+
   <!-- floating "graph it" chip after auto-convert -->
   <button id="mathChip" class="float hidden">
     <svg viewBox="0 0 24 24"><path d="M4 4v16h16"/><path d="M7 16c3-9 6-9 9-4s3 1 4-3"/></svg>
@@ -305,6 +369,45 @@
       <button id="graphAddBoard" class="primary small">Add to board</button>
     </div>
   </div>
+
+  <!-- Era app switcher -->
+  <div id="appsMenu" class="float hidden">
+    <div class="apps-title">Era apps</div>
+    <div class="apps-grid">
+      <a class="app" href="https://scmlearn21-bit.github.io/Citenest/"><span class="app-icon cite">C</span><span>Citenest</span></a>
+      <a class="app" href="https://scmlearn21-bit.github.io/Tasknest/"><span class="app-icon task">✓</span><span>Tasknest</span></a>
+      <a class="app current" href="./"><span class="app-icon slate">s</span><span>Slatenest</span></a>
+    </div>
+    <p class="apps-note">One Era account works in every app.</p>
+  </div>
+
+  <!-- share -->
+  <dialog id="shareDialog">
+    <div class="share">
+      <div class="share-head">
+        <h2>Share this board</h2>
+        <form method="dialog"><button class="mini" title="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></form>
+      </div>
+      <div id="shareBody"></div>
+    </div>
+  </dialog>
+
+  <!-- quick tour -->
+  <dialog id="tourDialog">
+    <div class="tour">
+      <h2>Welcome to <em>slatenest</em></h2>
+      <p class="tour-sub">Everything is just drawing. Here's the whole thing in 30 seconds:</p>
+      <div class="tour-grid">
+        <div class="tour-card"><b>✏️ Write with your Pencil</b><span>Fingers move &amp; zoom. Two-finger tap = undo.</span></div>
+        <div class="tour-card"><b>⬠ Draw a shape, hold still</b><span>It snaps into a perfect circle, square, star…</span></div>
+        <div class="tour-card"><b>∑ Write math, pause</b><span>It turns into clean math. Tap it → <i>Graph</i>.</span></div>
+        <div class="tour-card"><b>〰 Scribble to erase</b><span>Scribble over anything to delete it. Long-press anywhere to type text.</span></div>
+        <div class="tour-card"><b>🧊 Make it 3D</b><span>Tap the pen twice → 3D shapes. Drag to spin.</span></div>
+        <div class="tour-card"><b>⚛ Physics</b><span>Draw a ramp + a ball, tap the atom, watch it roll.</span></div>
+      </div>
+      <div class="dialog-actions"><button id="tourDone" class="primary">Start drawing</button></div>
+    </div>
+  </dialog>
 
   <div id="toast" class="hidden"></div>
 

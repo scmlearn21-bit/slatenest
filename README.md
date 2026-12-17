@@ -11,6 +11,19 @@ An infinite, Ziteboard-style whiteboard made for iPad + Apple Pencil (and finger
 - **Auto math**: in math mode, write an equation and pause, and it turns into clean math by itself
 - **Graphing calculator**: tap *Graph* on any equation (or the graph button in the toolbar). It's a floating panel you can drag, resize and 📌 pin so it stays open while you draw. It marks x-intercepts, and for equations like `x^2 = 4` it plots both sides and marks the solutions
 
+## v0.6: 3D, physics, accounts & live collab
+
+- **3D shapes**: cube, pyramid, prism, cylinder, cone, sphere, textbook-style with dashed hidden edges. Select one and drag to spin it. V and SA show when it's selected. Turn any flat shape 3D from the selection menu
+- **Physics sims** (atom button): circles & boxes fall, while lines, triangles and your ink become ramps & ground. Shows force arrows (mg, N, f), speed in m/s and a timer. Pause, slow-mo, Earth/Moon/Mars/zero g and friction μ. Grab things while it runs. *Keep* saves where everything landed. Pin/unpin shapes from the selection menu
+- **Accounts** (Settings): email + password or a magic link, using the same Era Supabase project as Citenest & Tasknest, so those accounts work here. Boards sync to the cloud
+- **Share** (top right): private / anyone with the link can view / can edit. Friends see each other's **live cursors, names and strokes**
+- **Era app switcher** (9 dots): jump to Citenest and Tasknest
+- **Easier**: toolbar on the left (drag the little bar to move it, double-tap it to reset), a quick tour (?), long-press to type text, resize from any corner, an empty home starts with just **+**
+
+### One-time setup for accounts & sharing
+1. Supabase → **SQL Editor** → paste `supabase/schema.sql` → **Run**
+2. Supabase → **Authentication → URL Configuration** → add `https://scmlearn21-bit.github.io/slatenest/` to **Redirect URLs** (for sign-up confirmation emails and magic links)
+
 ## v0.5: smart shapes + graphs on the board
 
 - **More shapes:** pentagon, hexagon, star (outline *or* one-stroke pentagram), equilateral and right triangles, squares/rectangles at any angle, rhombus, parallelogram, single-stroke arrows. Draw a little **V** at the end of a line to turn it into an arrow
@@ -91,6 +104,8 @@ It's a static site, so there's no build step.
 | + / − / 0 | Zoom in / out / 100% |
 
 ## Credits
+
+Physics by [matter-js](https://brm.io/matter-js/) (MIT, vendored in `js/vendor/matter.min.js`). Accounts & realtime by [Supabase](https://supabase.com).
 
 On-device math recognition by [ink-on](https://github.com/kimseungdae/ink-on) (Apache-2.0, © 2025 kimseungdae), running a quantized [CoMER](https://github.com/Green-Wood/CoMER) model with [ONNX Runtime Web](https://onnxruntime.ai) (MIT). Vendored files are in `js/vendor/ink-on/` and the model files in `models/comer/`.
 

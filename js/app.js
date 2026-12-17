@@ -92,11 +92,11 @@ function newBoard(opts = {}) {
 }
 
 let db = load(LS_BOARDS, null);
-if (!db || !Array.isArray(db.boards) || !db.boards.length) {
-  const b = newBoard({ name: 'My first board' });
-  db = { boards: [b], current: b.id };
-}
-let board = db.boards.find((b) => b.id === db.current) || db.boards[0];
+if (!db || !Array.isArray(db.boards)) db = { boards: [], current: null };
+// an untouched starter board from older versions isn't a real board
+db.boards = db.boards.filter((b) => !(b.name === 'My first board' && !b.items.length));
+// until you open or create a board, the canvas uses a blank scratch board that isn't saved
+let board = db.boards.find((b) => b.id === db.current) || db.boards[0] || newBoard();
 let cam = board.cam;
 
 // Autosave: changes are marked dirty and written within ~1s, with a 3s safety net
@@ -104,7 +104,7 @@ let dirty = false;
 let saveTimer = null;
 function saveNow() {
   clearTimeout(saveTimer);
-  if (!dirty) return;
+  if (!dirty || (typeof sim !== 'undefined' && sim)) return; // never save mid-simulation positions
   store(LS_BOARDS, db);
   dirty = false;
   if (typeof snapshot === 'function') snapshot(board);
@@ -120,7 +120,7 @@ function scheduleSave() {
   saveTimer = setTimeout(saveNow, 800);
 }
 setInterval(saveNow, 3000);
-window.addEventListener('pagehide', () => { dirty = true; saveNow(); });
+window.addEventListener('pagehide', () => { if (sim) stopSim(false); dirty = true; saveNow(); });
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') { dirty = true; saveNow(); }
 });
@@ -174,6 +174,10 @@ function afterChange() {
   updateUndoButtons();
   scheduleSave();
   requestRender();
+  if (typeof broadcastOps === 'function' && db.boards.includes(board)) {
+    broadcastOps();
+    queueCloudPush(board);
+  }
 }
 function updateUndoButtons() {
   $('#undoBtn').disabled = !undoStack.length;
@@ -269,6 +273,9 @@ function itemBounds(item) {
     b = { x0: item.x, y0: item.y, x1: item.x + w, y1: item.y + h };
   } else if (item.t === 'graph') {
     b = { x0: item.x, y0: item.y, x1: item.x + item.w, y1: item.y + item.h };
+  } else if (item.t === 'solid') {
+    const s = solidBounds(item), pad = (item.size || 2) / 2;
+    b = { x0: s.x0 - pad, y0: s.y0 - pad, x1: s.x1 + pad, y1: s.y1 + pad };
   } else {
     const r = item.t === 'ink' ? item.size : item.size / 2;
     const bb = boundsOf(item.pts);
@@ -412,6 +419,8 @@ function drawItem(c, item) {
     textLines(item).forEach((line, i) => c.fillText(line, item.x, item.y + i * item.size * 1.25));
   } else if (item.t === 'graph') {
     drawGraphItem(c, item);
+  } else if (item.t === 'solid') {
+    drawSolid(c, item);
   } else if (item.t === 'math') {
     const m = mathImage(item.latex, color);
     const [w, h] = mathSize(item);
@@ -432,7 +441,7 @@ function drawItem(c, item) {
 function hitItem(item, p, tol) {
   const b = itemBounds(item);
   if (p[0] < b.x0 - tol || p[0] > b.x1 + tol || p[1] < b.y0 - tol || p[1] > b.y1 + tol) return false;
-  if (isBoxItem(item)) return true;
+  if (isBoxItem(item) || item.t === 'solid') return true;
   const r = tol + (item.t === 'ink' ? item.size * 0.8 : item.size / 2);
   const pts = item.pts;
   if (pts.length === 1) return dist(p, pts[0]) <= r;
@@ -447,7 +456,10 @@ function topItemAt(p, tol) {
 }
 
 function translateItem(item, dx, dy) {
-  if (isBoxItem(item)) {
+  if (item.t === 'solid') {
+    item.cx += dx;
+    item.cy += dy;
+  } else if (isBoxItem(item)) {
     item.x += dx;
     item.y += dy;
   } else {
@@ -459,7 +471,11 @@ function translateItem(item, dx, dy) {
   touch(item);
 }
 function scaleItem(item, ax, ay, s) {
-  if (isBoxItem(item)) {
+  if (item.t === 'solid') {
+    item.cx = ax + (item.cx - ax) * s;
+    item.cy = ay + (item.cy - ay) * s;
+    item.dims = { w: item.dims.w * s, h: item.dims.h * s, d: item.dims.d * s };
+  } else if (isBoxItem(item)) {
     item.x = ax + (item.x - ax) * s;
     item.y = ay + (item.y - ay) * s;
     if (item.t === 'graph') { item.w *= s; item.h *= s; } else item.size *= s;
@@ -1137,12 +1153,258 @@ function drawMeasurements(c, it) {
 }
 
 function drawAllMeasurements(c) {
+  // 3D shapes: volume + surface area when selected (or when Area is on)
+  for (const it of board.items) {
+    if (it.t === 'solid' && (state.selection.has(it) || measureOpts().area)) solidLabel(c, it);
+  }
   const M = measureOpts();
   if (!M.len && !M.ang && !M.area) return; // optional: nothing unless turned on
   for (const it of board.items) if (it.t === 'shape') drawMeasurements(c, it);
   if (live && live.shape && drag && (drag.kind === 'shapeDraw' || drag.kind === 'draw')) {
     drawMeasurements(c, { t: 'shape', kind: live.shape.kind, pts: live.shape.pts, closed: live.shape.closed });
   }
+}
+
+/* =========================================================
+   3D solids: textbook-style, spin with your finger
+   ========================================================= */
+const SOLIDS = [
+  ['cube', 'Cube'], ['pyramid', 'Pyramid'], ['prism', 'Prism'],
+  ['cylinder', 'Cylinder'], ['cone', 'Cone'], ['sphere', 'Sphere'],
+];
+Object.assign(ICON, {
+  cube: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>',
+  pyramid: '<path d="M12 3l8 15H4z"/><path d="M12 3l2 15"/>',
+  prism: '<path d="M7 5l-4 13h8zM7 5h10l4 13h-10"/>',
+  cylinder: '<ellipse cx="12" cy="6" rx="7" ry="2.5"/><path d="M5 6v12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5V6"/>',
+  cone: '<path d="M12 3L5 18M12 3l7 15"/><ellipse cx="12" cy="18" rx="7" ry="2.5"/>',
+  sphere: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12c0 1.7 3.8 3 8.5 3s8.5-1.3 8.5-3" stroke-dasharray="2 2"/>',
+});
+
+// local mesh centered at the origin. y points DOWN (screen), z points AWAY from the viewer
+function solidMesh(item) {
+  const { w, h, d } = item.dims;
+  const v = [], f = [];
+  const N = 48;
+  switch (item.kind) {
+    case 'cube': {
+      for (const x of [-w / 2, w / 2]) for (const y of [-h / 2, h / 2]) for (const z of [-d / 2, d / 2]) v.push([x, y, z]);
+      // index = xi*4 + yi*2 + zi
+      f.push([0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]);
+      break;
+    }
+    case 'pyramid': {
+      v.push([-w / 2, h / 2, -d / 2], [w / 2, h / 2, -d / 2], [w / 2, h / 2, d / 2], [-w / 2, h / 2, d / 2], [0, -h / 2, 0]);
+      f.push([0, 1, 2, 3].reverse(), [0, 4, 1], [1, 4, 2], [2, 4, 3], [3, 4, 0]);
+      break;
+    }
+    case 'prism': {
+      // triangular prism lying along z
+      v.push([-w / 2, h / 2, -d / 2], [w / 2, h / 2, -d / 2], [0, -h / 2, -d / 2], [-w / 2, h / 2, d / 2], [w / 2, h / 2, d / 2], [0, -h / 2, d / 2]);
+      f.push([0, 2, 1], [3, 4, 5], [0, 1, 4, 3], [1, 2, 5, 4], [2, 0, 3, 5]);
+      break;
+    }
+    case 'cylinder':
+    case 'cone': {
+      const r = w / 2;
+      for (let i = 0; i < N; i++) {
+        const a = (i / N) * Math.PI * 2;
+        v.push([Math.cos(a) * r, h / 2, Math.sin(a) * r]); // bottom ring 0..N-1
+      }
+      if (item.kind === 'cylinder') {
+        for (let i = 0; i < N; i++) {
+          const a = (i / N) * Math.PI * 2;
+          v.push([Math.cos(a) * r, -h / 2, Math.sin(a) * r]); // top ring N..2N-1
+        }
+        for (let i = 0; i < N; i++) f.push([i, (i + 1) % N, N + ((i + 1) % N), N + i], );
+        f.push([...Array(N).keys()].map((i) => N + i).reverse()); // top cap
+        f.push([...Array(N).keys()]); // bottom cap
+      } else {
+        v.push([0, -h / 2, 0]); // apex N
+        for (let i = 0; i < N; i++) f.push([i, (i + 1) % N, N]);
+        f.push([...Array(N).keys()]); // base
+      }
+      break;
+    }
+  }
+  return { v, f };
+}
+
+function rotatePoint(p, rx, ry) {
+  // spin around y, then tilt around x
+  let [x, y, z] = p;
+  const cy = Math.cos(ry), sy = Math.sin(ry);
+  [x, z] = [x * cy + z * sy, -x * sy + z * cy];
+  const cx = Math.cos(rx), sx = Math.sin(rx);
+  [y, z] = [y * cx - z * sx, y * sx + z * cx];
+  return [x, y, z];
+}
+
+function solidVolumeArea(item) {
+  const u = (v) => v / GRID;
+  const w = u(item.dims.w), h = u(item.dims.h), d = u(item.dims.d), r = w / 2;
+  switch (item.kind) {
+    case 'cube': return { V: w * h * d, SA: 2 * (w * h + w * d + h * d) };
+    case 'pyramid': {
+      const sw = Math.hypot(h, d / 2), sd = Math.hypot(h, w / 2);
+      return { V: (w * d * h) / 3, SA: w * d + w * sw + d * sd };
+    }
+    case 'prism': {
+      const side = Math.hypot(w / 2, h);
+      return { V: 0.5 * w * h * d, SA: w * h + d * (w + 2 * side) };
+    }
+    case 'cylinder': return { V: Math.PI * r * r * h, SA: 2 * Math.PI * r * (r + h) };
+    case 'cone': return { V: (Math.PI * r * r * h) / 3, SA: Math.PI * r * (r + Math.hypot(r, h)) };
+    case 'sphere': return { V: (4 / 3) * Math.PI * r ** 3, SA: 4 * Math.PI * r * r };
+  }
+  return { V: 0, SA: 0 };
+}
+
+function solidBounds(item) {
+  if (item.kind === 'sphere') {
+    const r = item.dims.w / 2;
+    return { x0: item.cx - r, y0: item.cy - r, x1: item.cx + r, y1: item.cy + r };
+  }
+  const { v } = solidMesh(item);
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const p of v) {
+    const [x, y] = rotatePoint(p, item.rx, item.ry);
+    x0 = Math.min(x0, x); x1 = Math.max(x1, x);
+    y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+  }
+  return { x0: item.cx + x0, y0: item.cy + y0, x1: item.cx + x1, y1: item.cy + y1 };
+}
+
+function hexToRgb(c) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(c);
+  if (!m) return [24, 24, 27];
+  const n = parseInt(m[1], 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+function drawSolid(c, item) {
+  const color = resolveColor(item.color);
+  const [cr, cg, cb] = hexToRgb(color);
+  const lw = item.size || 2;
+  c.save();
+  c.lineJoin = 'round';
+  c.lineCap = 'round';
+  c.globalAlpha = item.opacity ?? 1;
+  const light = [-0.4, -0.7, -0.6];
+  const ll = Math.hypot(...light);
+
+  if (item.kind === 'sphere') {
+    const r = item.dims.w / 2;
+    const g = c.createRadialGradient(item.cx - r * 0.35, item.cy - r * 0.4, r * 0.1, item.cx, item.cy, r);
+    g.addColorStop(0, `rgba(${cr},${cg},${cb},0.02)`);
+    g.addColorStop(1, `rgba(${cr},${cg},${cb},0.14)`);
+    c.fillStyle = g;
+    c.beginPath(); c.arc(item.cx, item.cy, r, 0, Math.PI * 2); c.fill();
+    c.strokeStyle = color;
+    c.lineWidth = lw;
+    c.stroke();
+    // equator: front half solid, back half dashed
+    const ring = [];
+    for (let i = 0; i <= 96; i++) {
+      const a = (i / 96) * Math.PI * 2;
+      ring.push(rotatePoint([Math.cos(a) * r, 0, Math.sin(a) * r], item.rx, item.ry));
+    }
+    for (let i = 0; i < 96; i++) {
+      const p = ring[i], q = ring[i + 1];
+      const back = (p[2] + q[2]) / 2 > 0;
+      c.setLineDash(back ? [lw * 2.5, lw * 2.5] : []);
+      c.globalAlpha = (item.opacity ?? 1) * (back ? 0.45 : 1);
+      c.lineWidth = lw * 0.8;
+      c.beginPath(); c.moveTo(item.cx + p[0], item.cy + p[1]); c.lineTo(item.cx + q[0], item.cy + q[1]); c.stroke();
+    }
+    c.restore();
+    return;
+  }
+
+  const { v, f } = solidMesh(item);
+  const P = v.map((p) => rotatePoint(p, item.rx, item.ry));
+  const S = P.map((p) => [item.cx + p[0], item.cy + p[1]]);
+  const normal = (face) => {
+    const [a, b, cc] = [P[face[0]], P[face[1]], P[face[2]]];
+    const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], w2 = [cc[0] - a[0], cc[1] - a[1], cc[2] - a[2]];
+    const n = [u[1] * w2[2] - u[2] * w2[1], u[2] * w2[0] - u[0] * w2[2], u[0] * w2[1] - u[1] * w2[0]];
+    const l = Math.hypot(...n) || 1;
+    return [n[0] / l, n[1] / l, n[2] / l];
+  };
+  // outward normals: flip so they point away from the center
+  const facing = f.map((face) => {
+    let n = normal(face);
+    const ctr = face.reduce((s, i) => [s[0] + P[i][0], s[1] + P[i][1], s[2] + P[i][2]], [0, 0, 0]).map((x) => x / face.length);
+    if (n[0] * ctr[0] + n[1] * ctr[1] + n[2] * ctr[2] < 0) n = n.map((x) => -x);
+    return { n, front: n[2] < -1e-6 };
+  });
+
+  // shaded faces (back to front)
+  const order = f.map((face, i) => ({ i, z: face.reduce((s, k) => s + P[k][2], 0) / face.length })).sort((a, b) => b.z - a.z);
+  for (const { i } of order) {
+    if (!facing[i].front) continue;
+    const n = facing[i].n;
+    const shade = Math.max(0, -(n[0] * light[0] + n[1] * light[1] + n[2] * light[2]) / ll);
+    c.fillStyle = `rgba(${cr},${cg},${cb},${0.03 + 0.13 * (1 - shade)})`;
+    c.beginPath();
+    f[i].forEach((k, j) => (j ? c.lineTo(S[k][0], S[k][1]) : c.moveTo(S[k][0], S[k][1])));
+    c.closePath();
+    c.fill();
+  }
+
+  // edges: map each edge to its faces
+  const edges = new Map();
+  f.forEach((face, fi) => {
+    face.forEach((a, j) => {
+      const b = face[(j + 1) % face.length];
+      const key = a < b ? a + ',' + b : b + ',' + a;
+      if (!edges.has(key)) edges.set(key, { a, b, faces: [] });
+      edges.get(key).faces.push(fi);
+    });
+  });
+  const smoothSide = item.kind === 'cylinder' || item.kind === 'cone';
+  const sideCount = item.kind === 'cylinder' || item.kind === 'cone' ? 48 : 0;
+  c.strokeStyle = color;
+  for (const e of edges.values()) {
+    const fr = e.faces.map((fi) => facing[fi].front);
+    const anyFront = fr.some(Boolean);
+    if (smoothSide) {
+      // only draw cap rims and silhouettes, not every facet line
+      const sides = e.faces.filter((fi) => fi < sideCount);
+      if (sides.length === 2 && fr[0] === fr[1]) continue; // interior side seam
+      if (sides.length === 2 && item.kind === 'cone' && fr[0] !== fr[1]) { /* silhouette */ }
+    }
+    c.setLineDash(anyFront ? [] : [lw * 2.5, lw * 2.5]);
+    c.globalAlpha = (item.opacity ?? 1) * (anyFront ? 1 : 0.4);
+    c.lineWidth = anyFront ? lw : lw * 0.8;
+    c.beginPath(); c.moveTo(S[e.a][0], S[e.a][1]); c.lineTo(S[e.b][0], S[e.b][1]); c.stroke();
+  }
+  c.restore();
+}
+
+function solidLabel(c, item) {
+  const { V, SA } = solidVolumeArea(item);
+  const b = solidBounds(item);
+  const [sx, sy] = toScreen((b.x0 + b.x1) / 2, b.y1);
+  measureLabel(c, sx, sy + 18, `V = ${V.toFixed(1)}  ·  SA = ${SA.toFixed(1)}`, true);
+}
+
+function makeSolid(kind, b, from = {}) {
+  const w = Math.max(b.x1 - b.x0, 8), h = Math.max(b.y1 - b.y0, 8);
+  const dims = { w, h, d: kind === 'cube' ? Math.min(w, h) : w };
+  if (kind === 'cube' && Math.abs(w - h) / Math.max(w, h) < 0.15) dims.w = dims.h = dims.d = (w + h) / 2;
+  if (kind === 'sphere') dims.w = dims.h = dims.d = Math.min(w, h);
+  return {
+    t: 'solid', kind, cx: (b.x0 + b.x1) / 2, cy: (b.y0 + b.y1) / 2, dims,
+    rx: kind === 'sphere' ? 0.35 : 0.42, ry: 0.62, // seen from slightly above, like a textbook
+    color: from.color || state.color, size: from.size || Math.max(2, state.size / cam.z), opacity: from.opacity ?? 1,
+  };
+}
+
+function guessSolidFor(shape) {
+  if (shape.kind === 'ellipse') return 'sphere';
+  if (shape.kind === 'triangle') return 'pyramid';
+  return 'cube';
 }
 
 /* =========================================================
@@ -1284,7 +1546,8 @@ function render() {
   for (const it of board.items) if (isHighlighter(it) && visible(it)) drawItem(ctx, it);
   for (const it of board.items) if (!isHighlighter(it) && visible(it)) drawItem(ctx, it);
 
-  if (live) {
+  if (live && live.solid) drawSolid(ctx, live.solid);
+  if (live && !live.solid) {
     if (live.shape) {
       drawItem(ctx, {
         t: 'shape', kind: live.shape.kind, color: live.item.color, size: live.item.size,
@@ -1353,6 +1616,8 @@ function render() {
   }
   drawGeometryMarks(ctx);
   drawAllMeasurements(ctx);
+  drawSimOverlay(ctx);
+  drawRemote(ctx);
   drawSelection();
   updateZoomLabel();
 }
@@ -1387,19 +1652,25 @@ function drawSelection() {
   ctx.setLineDash([5, 4]);
   ctx.strokeRect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);
   ctx.setLineDash([]);
-  // resize handle
+  // resize handles on every corner
   ctx.fillStyle = '#fff';
   ctx.strokeStyle = '#3a6ea5';
   ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.arc(r.x1, r.y1, 8, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
+  for (const [x, y] of [[r.x0, r.y0], [r.x1, r.y0], [r.x1, r.y1], [r.x0, r.y1]]) {
+    ctx.beginPath();
+    ctx.arc(x, y, 7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
 
   if (!drag || (drag.kind !== 'move' && drag.kind !== 'scale')) {
     const only = state.selection.size === 1 ? [...state.selection][0] : null;
     $('#selGraphBtn').classList.toggle('hidden', !(only && (only.t === 'math' || only.t === 'graph')));
     $('#selGraphBtn span').textContent = only && only.t === 'graph' ? 'Edit graph' : 'Graph';
+    $('#sel3dBtn').classList.toggle('hidden', !selectedFor3D());
+    const physBtn = $('#selPhysBtn');
+    physBtn.classList.toggle('hidden', !(only && only.t === 'shape'));
+    if (only && only.t === 'shape') physBtn.querySelector('span').textContent = physRole(only) === 'free' ? 'Falls' : 'Pinned';
     menu.classList.remove('hidden');
     const mw = menu.offsetWidth || 86;
     const left = clamp((r.x0 + r.x1) / 2 - mw / 2, 8, viewW - mw - 8);
@@ -1410,9 +1681,17 @@ function drawSelection() {
     menu.classList.add('hidden');
   }
 }
+// which corner handle (0 TL, 1 TR, 2 BR, 3 BL) is under the pointer, or -1
 function onResizeHandle(sx, sy) {
   const r = selectionScreenRect();
-  return r && Math.hypot(sx - r.x1, sy - r.y1) < 22;
+  if (!r) return -1;
+  const corners = [[r.x0, r.y0], [r.x1, r.y0], [r.x1, r.y1], [r.x0, r.y1]];
+  let best = -1, bd = 22;
+  corners.forEach(([x, y], i) => {
+    const d = Math.hypot(sx - x, sy - y);
+    if (d < bd) { bd = d; best = i; }
+  });
+  return best;
 }
 function insideSelection(sx, sy) {
   const r = selectionScreenRect();
@@ -1490,6 +1769,7 @@ function notePen(e) {
 
 canvas.addEventListener('pointerdown', (e) => {
   notePen(e);
+  if (sim && simPointerDown(e)) return; // during a sim you grab objects instead of drawing
   closeTextEditor();
   const sp = screenPoint(e);
   const mode = effectiveInput();
@@ -1529,6 +1809,8 @@ canvas.addEventListener('pointerdown', (e) => {
 });
 
 canvas.addEventListener('pointermove', (e) => {
+  if (e.pointerType !== 'touch' || effectiveInput() !== 'pencil') sendCursor(e.clientX, e.clientY);
+  if (sim && simPointerMove(e)) return;
   const sp = screenPoint(e);
   if (e.pointerType === 'touch' && touches.has(e.pointerId)) {
     touches.set(e.pointerId, sp);
@@ -1547,6 +1829,7 @@ canvas.addEventListener('pointermove', (e) => {
 });
 
 function endPointer(e, cancelled = false) {
+  if (sim && simPointerUp(e)) return;
   if (e.pointerType === 'touch') {
     touches.delete(e.pointerId);
     if (nav) {
@@ -1622,23 +1905,31 @@ function pressureOf(e) {
 }
 
 function startDrag(e, sp) {
+  if (board.shared && board.linkAccess !== 'edit') {
+    toast('This shared board is view only');
+    return;
+  }
   const wp = toWorld(sp[0], sp[1]);
   const tool = state.tool;
   closeMathPanel();
   closeStylePop();
+  $('#solidPick').classList.add('hidden');
   hideMathChip();
   if (!graphPinned) closeGraph();
   clearTimeout(autoTimer);
   closeStylePop();
 
   // Resize handle wins for any tool except eraser
-  if (state.selection.size && tool !== 'eraser' && onResizeHandle(sp[0], sp[1])) {
+  const corner = state.selection.size && tool !== 'eraser' ? onResizeHandle(sp[0], sp[1]) : -1;
+  if (corner >= 0) {
     const b = selectionBounds();
+    // the opposite corner stays put
+    const anchor = [[b.x1, b.y1], [b.x0, b.y1], [b.x0, b.y0], [b.x1, b.y0]][corner];
     checkpoint();
     drag = {
       kind: 'scale', id: e.pointerId,
-      anchor: [b.x0, b.y0],
-      startDist: Math.max(dist(wp, [b.x0, b.y0]), 1),
+      anchor,
+      startDist: Math.max(dist(wp, anchor), 1),
       orig: [...state.selection].map((it) => [it, JSON.parse(JSON.stringify(it))]),
     };
     return;
@@ -1658,7 +1949,17 @@ function startDrag(e, sp) {
       pts: [[wp[0], wp[1], pressureOf(e)]],
     };
     live = { item, shape: null };
-    drag = { kind: 'draw', id: e.pointerId, holdAnchor: sp, holdTimer: null };
+    drag = { kind: 'draw', id: e.pointerId, holdAnchor: sp, holdTimer: null, start: sp, moved: false };
+    // long-press (without moving) = type text right there
+    const myDrag = drag;
+    drag.pressTimer = setTimeout(() => {
+      if (drag !== myDrag || myDrag.moved) return;
+      clearTimeout(myDrag.holdTimer);
+      live = null;
+      drag = null;
+      if (navigator.vibrate) navigator.vibrate(10);
+      openTextEditor(wp, null);
+    }, 520);
     armHold();
   } else if (tool === 'shape') {
     state.selection.clear();
@@ -1671,7 +1972,12 @@ function startDrag(e, sp) {
     eraseAt(sp);
   } else if (tool === 'select') {
     const hit = topItemAt(wp, 8 / cam.z);
-    if (state.selection.size && insideSelection(sp[0], sp[1])) {
+    const onlySel = state.selection.size === 1 ? [...state.selection][0] : null;
+    if (onlySel && onlySel.t === 'solid' && hit === onlySel) {
+      // drag a selected 3D shape to spin it
+      checkpoint();
+      drag = { kind: 'spin', id: e.pointerId, start: sp, rx0: onlySel.rx, ry0: onlySel.ry, item: onlySel, moved: false };
+    } else if (state.selection.size && insideSelection(sp[0], sp[1])) {
       checkpoint();
       drag = { kind: 'move', id: e.pointerId, last: wp, moved: false };
     } else if (hit) {
@@ -1711,11 +2017,16 @@ function moveDrag(e, events, sp) {
   const wp = toWorld(sp[0], sp[1]);
   switch (drag.kind) {
     case 'draw': {
+      if (!drag.moved && dist(sp, drag.start) > 6) {
+        drag.moved = true;
+        clearTimeout(drag.pressTimer);
+      }
       if (live.shape) return; // snapped — wait for lift
       for (const ce of events) {
         const p = toWorld(ce.clientX, ce.clientY);
         live.item.pts.push([p[0], p[1], pressureOf(ce)]);
       }
+      sendLive(live.item);
       if (dist(sp, drag.holdAnchor) > 4) {
         drag.holdAnchor = sp;
         armHold();
@@ -1752,6 +2063,15 @@ function moveDrag(e, events, sp) {
       requestRender();
       break;
     }
+    case 'spin': {
+      const it = drag.item;
+      it.ry = drag.ry0 + (sp[0] - drag.start[0]) * 0.012;
+      it.rx = clamp(drag.rx0 - (sp[1] - drag.start[1]) * 0.012, -Math.PI / 2, Math.PI / 2);
+      drag.moved = true;
+      touch(it);
+      requestRender();
+      break;
+    }
     case 'marquee':
       drag.curScreen = sp;
       requestRender();
@@ -1761,6 +2081,18 @@ function moveDrag(e, events, sp) {
       requestRender();
       break;
     case 'shapeDraw': {
+      if (state.shapeKind.startsWith('solid:')) {
+        const a = drag.a;
+        let bx = wp[0], by = wp[1];
+        if (e.shiftKey || state.shapeKind === 'solid:sphere') {
+          const s = Math.max(Math.abs(bx - a[0]), Math.abs(by - a[1]));
+          bx = a[0] + Math.sign(bx - a[0] || 1) * s;
+          by = a[1] + Math.sign(by - a[1] || 1) * s;
+        }
+        live.solid = makeSolid(state.shapeKind.slice(6), { x0: Math.min(a[0], bx), y0: Math.min(a[1], by), x1: Math.max(a[0], bx), y1: Math.max(a[1], by) }, live.item);
+        requestRender();
+        break;
+      }
       let b = wp;
       if (e.shiftKey && state.shapeKind !== 'line' && state.shapeKind !== 'arrow') {
         // Shift = perfect square / circle
@@ -1783,6 +2115,8 @@ function endDrag() {
   switch (d.kind) {
     case 'draw': {
       clearTimeout(d.holdTimer);
+      clearTimeout(d.pressTimer);
+      sendLive(null);
       let shape = live.shape;
       // scribble over something to erase it
       if (!shape && prefs.scribbleErase !== false && !isHighlighter(live.item) && isScribble(live.item.pts)) {
@@ -1839,9 +2173,10 @@ function endDrag() {
       eraserCursor = null;
       afterChange();
       break;
+    case 'spin':
     case 'move':
     case 'scale':
-      if (d.kind === 'move' && !d.moved) undoStack.pop();
+      if ((d.kind === 'move' || d.kind === 'spin') && !d.moved) undoStack.pop();
       afterChange();
       break;
     case 'marquee': {
@@ -1863,6 +2198,25 @@ function endDrag() {
       finishLasso(d.pts);
       break;
     case 'shapeDraw': {
+      if (live && live.solid) {
+        const so = live.solid;
+        live = null;
+        if (so.dims.w * cam.z > 12 && so.dims.h * cam.z > 12) {
+          checkpoint();
+          board.items.push(so);
+          state.selection = new Set([so]);
+          setTool('select');
+          state.selection = new Set([so]);
+          afterChange();
+          if (!prefs.spinTipShown) {
+            prefs.spinTipShown = true;
+            savePrefs();
+            toast('Drag the 3D shape to spin it 🧊 (select tool)');
+          }
+        }
+        requestRender();
+        break;
+      }
       const shape = live && live.shape;
       const it = live && live.item;
       live = null;
@@ -1888,6 +2242,7 @@ function endDrag() {
 function cancelDrag() {
   if (!drag) return;
   clearTimeout(drag.holdTimer);
+  clearTimeout(drag.pressTimer);
   if (drag.kind === 'draw' || drag.kind === 'shapeDraw') live = null;
   drag = null;
   requestRender();
@@ -2115,8 +2470,25 @@ function buildStylePop() {
       setTool('pen');
       saveStyle();
       refreshStyleUI();
+      closeStylePop();
     });
     brushRow.appendChild(b);
+  }
+  const solidRow = $('#solidRow');
+  for (const [key, label] of SOLIDS) {
+    const b = document.createElement('button');
+    b.className = 'icon-opt';
+    b.dataset.shape = 'solid:' + key;
+    b.title = label + ' (drag to draw)';
+    b.innerHTML = svgIcon(key) + `<span>${label}</span>`;
+    b.addEventListener('click', () => {
+      state.shapeKind = 'solid:' + key;
+      setTool('shape');
+      saveStyle();
+      refreshStyleUI();
+      closeStylePop();
+    });
+    solidRow.appendChild(b);
   }
   const shapeRow = $('#shapeRow');
   for (const [key, label] of SHAPES) {
@@ -2130,6 +2502,7 @@ function buildStylePop() {
       setTool('shape');
       saveStyle();
       refreshStyleUI();
+      closeStylePop();
     });
     shapeRow.appendChild(b);
   }
@@ -2193,7 +2566,7 @@ function buildStylePop() {
 function refreshStyleUI() {
   // toolbar buttons mirror the current brush / shape
   $('#penTool').innerHTML = svgIcon(state.brush);
-  $('#shapeTool').innerHTML = svgIcon(state.shapeKind);
+  $('#shapeTool').innerHTML = svgIcon(state.shapeKind.replace('solid:', ''));
   const dot = $('#styleBtn .style-dot');
   const d = clamp(6 + state.size * 0.55, 8, 24);
   dot.style.width = dot.style.height = d + 'px';
@@ -2202,6 +2575,8 @@ function refreshStyleUI() {
 
   document.querySelectorAll('#brushRow .icon-opt').forEach((b) =>
     b.classList.toggle('active', b.dataset.brush === state.brush && state.tool !== 'shape'));
+  document.querySelectorAll('#solidRow .icon-opt').forEach((b) =>
+    b.classList.toggle('active', b.dataset.shape === state.shapeKind && state.tool === 'shape'));
   document.querySelectorAll('#shapeRow .icon-opt').forEach((b) =>
     b.classList.toggle('active', b.dataset.shape === state.shapeKind && state.tool === 'shape'));
   document.querySelectorAll('#swatchGrid .sw[data-color]').forEach((b) =>
@@ -2244,6 +2619,11 @@ function drawBrushPreview() {
   g.fillStyle = PAPERS[board.paper].color;
   g.fillRect(0, 0, w, h);
   const sample = { t: 'ink', brush: state.brush, color: state.color, size: state.size, opacity: state.opacity, pen: false, pts: [] };
+  if (state.tool === 'shape' && state.shapeKind.startsWith('solid:')) {
+    const so = makeSolid(state.shapeKind.slice(6), { x0: w / 2 - 26, y0: h / 2 - 22, x1: w / 2 + 26, y1: h / 2 + 22 }, { color: state.color, size: 2 });
+    drawSolid(g, so);
+    return;
+  }
   if (state.tool === 'shape') {
     const s = shapePoints(state.shapeKind, [w / 2 - 50, h / 2 - 20], [w / 2 + 50, h / 2 + 20]);
     drawItem(g, { t: 'shape', kind: state.shapeKind, color: state.color, size: Math.min(state.size, 14), opacity: state.opacity, ...s });
@@ -2260,14 +2640,57 @@ function drawBrushPreview() {
   if (p) fillInk(g, sample, p);
 }
 
+// the panel opens beside the toolbar, on whichever side has room
 function positionStylePop() {
   const tb = $('#toolbar').getBoundingClientRect();
   const btn = $('#styleBtn').getBoundingClientRect();
   const pw = stylePop.offsetWidth || 300;
   const ph = stylePop.offsetHeight || 440;
-  stylePop.style.left = clamp(btn.left + btn.width / 2 - pw / 2, 10, viewW - pw - 10) + 'px';
-  stylePop.style.top = Math.max(10, tb.top - ph - 12) + 'px';
+  const right = tb.right + 12 + pw < viewW - 10;
+  stylePop.style.left = (right ? tb.right + 12 : Math.max(10, tb.left - pw - 12)) + 'px';
+  stylePop.style.top = clamp(btn.top + btn.height / 2 - ph / 2, 10, viewH - ph - 10) + 'px';
 }
+
+// drag the toolbar anywhere; it remembers where you put it
+(() => {
+  const tb = $('#toolbar');
+  const grip = $('#toolbarGrip');
+  const place = (x, y) => {
+    const r = tb.getBoundingClientRect();
+    tb.classList.add('placed');
+    tb.style.left = clamp(x, 6, window.innerWidth - r.width - 6) + 'px';
+    tb.style.top = clamp(y, 6, window.innerHeight - r.height - 6) + 'px';
+  };
+  if (prefs.toolbarPos) requestAnimationFrame(() => place(prefs.toolbarPos[0], prefs.toolbarPos[1]));
+  let start = null;
+  grip.addEventListener('pointerdown', (e) => {
+    const r = tb.getBoundingClientRect();
+    start = { x: e.clientX, y: e.clientY, left: r.left, top: r.top };
+    grip.setPointerCapture(e.pointerId);
+    closeStylePop();
+  });
+  grip.addEventListener('pointermove', (e) => {
+    if (!start) return;
+    place(start.left + e.clientX - start.x, start.top + e.clientY - start.y);
+  });
+  grip.addEventListener('pointerup', () => {
+    if (!start) return;
+    start = null;
+    const r = tb.getBoundingClientRect();
+    prefs.toolbarPos = [r.left, r.top];
+    savePrefs();
+  });
+  grip.addEventListener('dblclick', () => {
+    // double-tap the grip to snap back to the left edge
+    tb.classList.remove('placed');
+    tb.style.left = tb.style.top = '';
+    delete prefs.toolbarPos;
+    savePrefs();
+  });
+  window.addEventListener('resize', () => {
+    if (prefs.toolbarPos) place(prefs.toolbarPos[0], prefs.toolbarPos[1]);
+  });
+})();
 function toggleStylePop() {
   if (stylePop.classList.contains('hidden')) {
     stylePop.classList.remove('hidden');
@@ -2346,7 +2769,7 @@ function renderHome() {
   const q = $('#homeSearch').value.trim().toLowerCase();
   grid.innerHTML = '';
   const sorted = [...db.boards].sort((a, b) => b.updated - a.updated).filter((b) => !q || b.name.toLowerCase().includes(q));
-  $('#homeCount').textContent = db.boards.length + (db.boards.length === 1 ? ' board' : ' boards');
+  $('#homeCount').textContent = db.boards.length ? db.boards.length + (db.boards.length === 1 ? ' board' : ' boards') : '';
 
   if (!q) {
     const add = document.createElement('button');
@@ -2389,6 +2812,7 @@ function renderHome() {
       const done = () => {
         b.name = input.value.trim() || b.name;
         b.updated = Date.now();
+        queueCloudPush(b);
         dirty = true;
         saveNow();
         if (b.id === board.id) applyBoardChrome();
@@ -2411,9 +2835,12 @@ function renderHome() {
     mk('trash', 'Delete', () => {
       if (!confirm(`Delete “${b.name}”? This can’t be undone.`)) return;
       try { localStorage.removeItem(HIST_PREFIX + b.id); } catch { /* ignore */ }
+      deleteCloudBoard(b);
       db.boards = db.boards.filter((x) => x.id !== b.id);
-      if (!db.boards.length) db.boards.push(newBoard({ name: 'My first board' }));
-      if (b.id === board.id) switchBoard(db.boards[0].id);
+      if (b.id === board.id) {
+        if (db.boards.length) switchBoard(db.boards[0].id);
+        else { board = newBoard(); cam = board.cam; db.current = null; }
+      }
       dirty = true;
       saveNow();
       renderHome();
@@ -2435,6 +2862,7 @@ function renderHome() {
 }
 
 function switchBoard(id) {
+  if (sim) stopSim(false);
   closeTextEditor();
   closeMathPanel();
   dirty = true;
@@ -2451,8 +2879,11 @@ function switchBoard(id) {
   drag = null;
   updateUndoButtons();
   applyBoardChrome();
+  board.opened = true;
+  if (board.needsFit) { delete board.needsFit; fitAll(); }
   requestRender();
   store(LS_BOARDS, db);
+  joinRoom();
 }
 
 function applyBoardChrome() {
@@ -2469,6 +2900,8 @@ function applyBoardChrome() {
 }
 
 function openHome() {
+  if (typeof leaveRoom === 'function') leaveRoom();
+  if (sim) stopSim(false);
   closeHistory();
   snapshot(board, '', true);
   closeTextEditor();
@@ -2485,6 +2918,7 @@ function closeHome() {
   $('#home').classList.add('hidden');
   document.body.classList.remove('on-home');
   requestRender();
+  if (!prefs.tourDone) setTimeout(showTour, 250);
 }
 $('#boardsBtn').addEventListener('click', openHome);
 $('#homeSearch').addEventListener('input', renderHome);
@@ -2577,6 +3011,7 @@ boardDialog.addEventListener('close', () => {
     }
     applyBoardChrome();
     scheduleSave();
+    queueCloudPush(board);
     requestRender();
   } else {
     const b = newBoard(values);
@@ -2600,6 +3035,7 @@ function syncSmoothLabel() {
   $('#smoothVal').textContent = Math.round(settingsForm.smoothing.value * 100) + '%';
 }
 $('#settingsBtn').addEventListener('click', () => {
+  getSupa().then(updateAccountUI);
   settingsForm.input.value = prefs.input;
   settingsForm.smoothing.value = prefs.smoothing;
   settingsForm.mathUrl.value = prefs.mathUrl;
@@ -3428,6 +3864,49 @@ mathChip.addEventListener('click', () => {
   if (chipItem) { setGraphLink(null); openGraph(chipItem.latex); }
   hideMathChip();
 });
+// "3D" in the selection menu: turn a flat shape into a solid (or switch solid type)
+function selectedFor3D() {
+  const only = state.selection.size === 1 ? [...state.selection][0] : null;
+  if (!only) return null;
+  if (only.t === 'solid') return only;
+  if (only.t === 'shape' && only.closed) return only;
+  return null;
+}
+$('#sel3dBtn').addEventListener('click', () => {
+  const it = selectedFor3D();
+  if (!it) return;
+  const pick = $('#solidPick');
+  pick.innerHTML = '';
+  for (const [key, label] of SOLIDS) {
+    const b = document.createElement('button');
+    b.className = 'icon-opt' + ((it.t === 'solid' ? it.kind : guessSolidFor(it)) === key ? ' active' : '');
+    b.innerHTML = svgIcon(key) + `<span>${label}</span>`;
+    b.addEventListener('click', () => {
+      checkpoint();
+      let so;
+      if (it.t === 'solid') {
+        it.kind = key;
+        if (key === 'sphere') it.dims = { w: it.dims.w, h: it.dims.w, d: it.dims.w };
+        touch(it);
+        so = it;
+      } else {
+        so = makeSolid(key, boundsOf(it.pts), it);
+        board.items[board.items.indexOf(it)] = so;
+      }
+      state.selection = new Set([so]);
+      if (state.tool !== 'select') setTool('select');
+      state.selection = new Set([so]);
+      pick.classList.add('hidden');
+      afterChange();
+    });
+    pick.appendChild(b);
+  }
+  const r = $('#selMenu').getBoundingClientRect();
+  pick.classList.remove('hidden');
+  pick.style.left = clamp(r.left + r.width / 2 - pick.offsetWidth / 2, 8, viewW - pick.offsetWidth - 8) + 'px';
+  pick.style.top = (r.bottom + 8) + 'px';
+});
+
 $('#selGraphBtn').addEventListener('click', () => {
   const only = [...state.selection][0];
   if (only && only.t === 'math') { setGraphLink(null); openGraph(only.latex); }
@@ -4194,6 +4673,860 @@ $('#teachSave').addEventListener('click', () => {
 updateTeachStatus();
 
 /* =========================================================
+   Physics sims (matter-js): draw it, hit play
+   ========================================================= */
+const PX_PER_M = GRID; // 1 grid square = 1 meter
+const GRAVITY = { earth: 9.8, moon: 1.62, mars: 3.71, zero: 0 };
+let Matter = null;
+let sim = null; // { engine, links: [{item, body, local, free}], saved, running, ... }
+
+function loadMatter() {
+  if (window.Matter) return Promise.resolve((Matter = window.Matter));
+  return new Promise((resolve) => {
+    const s = document.createElement('script');
+    s.src = 'js/vendor/matter.min.js';
+    s.onload = () => resolve((Matter = window.Matter));
+    s.onerror = () => resolve(null);
+    document.head.appendChild(s);
+  });
+}
+
+// default role: round things and boxes fall, ramps/lines/ground stay put
+function physRole(it) {
+  if (it.phys) return it.phys;
+  if (it.t !== 'shape') return 'pinned';
+  if (it.kind === 'line' || it.kind === 'arrow' || it.kind === 'triangle') return 'pinned';
+  const b = boundsOf(it.pts);
+  if ((b.x1 - b.x0) * cam.z > viewW * 0.45) return 'pinned'; // huge boxes are probably the ground
+  return 'free';
+}
+
+function buildWorld() {
+  const { Engine, Bodies, Composite, Body } = Matter;
+  const engine = Engine.create({ positionIterations: 10, velocityIterations: 8 });
+  engine.gravity.scale = 0.001;
+  const links = [];
+  const mu = sim ? sim.mu : 0.3;
+
+  for (const it of board.items) {
+    if (it.t === 'shape') {
+      const role = physRole(it);
+      const free = role === 'free';
+      let body = null;
+      if (it.kind === 'line' || it.kind === 'arrow' || !it.closed) {
+        const [a, b] = [it.pts[0], it.pts[it.pts.length - 1]];
+        const len = Math.max(dist(a, b), 1);
+        body = Bodies.rectangle((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, len, Math.max(it.size, 3), {
+          isStatic: !free, angle: dirOf(a, b),
+        });
+      } else if (it.kind === 'ellipse') {
+        const bb = boundsOf(it.pts);
+        const r = ((bb.x1 - bb.x0) + (bb.y1 - bb.y0)) / 4;
+        body = Bodies.circle((bb.x0 + bb.x1) / 2, (bb.y0 + bb.y1) / 2, r, { isStatic: !free, restitution: 0.45 });
+      } else {
+        const c = centroid(it.pts);
+        body = Bodies.fromVertices(c[0], c[1], [it.pts.map((p) => ({ x: p[0], y: p[1] }))], { isStatic: !free, restitution: 0.08 });
+        if (body) Body.setPosition(body, { x: c[0], y: c[1] });
+      }
+      if (!body) continue;
+      body.friction = mu;
+      body.frictionStatic = mu * 1.4;
+      body.frictionAir = 0.002;
+      const p0 = { x: body.position.x, y: body.position.y };
+      links.push({ item: it, body, free, local: it.pts.map((p) => [p[0] - p0.x, p[1] - p0.y]) });
+      Composite.add(engine.world, body);
+    } else if (it.t === 'ink' && !isHighlighter(it) && it.pts.length > 1) {
+      // hand-drawn lines become solid ground / ramps
+      const simp = rdp(it.pts.map((p) => [p[0], p[1]]), Math.max(2 / cam.z, 1));
+      const thick = Math.max(it.size * 1.6, 3);
+      for (let i = 1; i < simp.length; i++) {
+        const a = simp[i - 1], b = simp[i];
+        const len = dist(a, b);
+        if (len < 1) continue;
+        Composite.add(engine.world, Bodies.rectangle((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, len + thick * 0.5, thick, {
+          isStatic: true, angle: dirOf(a, b), friction: mu, frictionStatic: mu * 1.4,
+        }));
+      }
+    }
+  }
+  // invisible floor at the bottom of the screen so nothing falls forever
+  if (!sim || sim.floor) {
+    const [fx0, fy] = toWorld(-viewW, viewH - 90);
+    const [fx1] = toWorld(viewW * 2, viewH - 90);
+    const floor = Bodies.rectangle((fx0 + fx1) / 2, fy + 20 / cam.z, fx1 - fx0, 40 / cam.z, { isStatic: true, friction: mu });
+    floor.isFloor = true;
+    Composite.add(engine.world, floor);
+  }
+  return { engine, links };
+}
+
+function setGravity() {
+  if (!sim) return;
+  // real-world scale: g (m/s²) → px/ms² with 1 m = 1 grid square
+  sim.engine.gravity.y = (GRAVITY[sim.g] * PX_PER_M) / 1e6 / sim.engine.gravity.scale;
+}
+
+async function startSim() {
+  if (sim) return;
+  const M = await loadMatter();
+  if (!M) { toast('Couldn’t load the physics engine'); return; }
+  const free = board.items.filter((it) => it.t === 'shape' && physRole(it) === 'free');
+  if (!free.length) {
+    toast('Draw a ball or a box first. Circles and boxes fall; lines, triangles and your ink become ramps & ground');
+    return;
+  }
+  closeStylePop();
+  closeMathPanel();
+  state.selection.clear();
+  sim = {
+    saved: board.items.map((it) => (it.t === 'shape' ? { it, pts: JSON.parse(JSON.stringify(it.pts)) } : null)).filter(Boolean),
+    running: true, speed: 1, g: 'earth', mu: 0.3, forces: true, floor: true, grab: null, last: performance.now(), time: 0,
+  };
+  Object.assign(sim, buildWorld());
+  setGravity();
+  document.body.classList.add('simming');
+  $('#simBar').classList.remove('hidden');
+  syncSimBar();
+  requestAnimationFrame(simTick);
+}
+
+function restoreSimShapes() {
+  if (!sim) return;
+  for (const { it, pts } of sim.saved) {
+    it.pts = pts;
+    touch(it);
+  }
+}
+
+function stopSim(keep = false) {
+  if (!sim) return;
+  if (keep) {
+    checkpoint();
+    // keep the final positions as a normal edit (undo-able)
+    const finalPts = sim.links.map((l) => [l.item, JSON.parse(JSON.stringify(l.item.pts))]);
+    restoreSimShapes();
+    undoStack[undoStack.length - 1] = JSON.stringify(board.items);
+    for (const [it, pts] of finalPts) { it.pts = pts; touch(it); }
+  } else {
+    restoreSimShapes();
+  }
+  sim = null;
+  document.body.classList.remove('simming');
+  $('#simBar').classList.add('hidden');
+  if (keep) afterChange(); else requestRender();
+}
+
+function resetSim() {
+  if (!sim) return;
+  restoreSimShapes();
+  const keep = { running: sim.running, speed: sim.speed, g: sim.g, mu: sim.mu, forces: sim.forces, floor: sim.floor, saved: sim.saved };
+  Object.assign(sim, buildWorld(), keep, { grab: null, time: 0 });
+  setGravity();
+  requestRender();
+}
+
+function simTick(now) {
+  if (!sim) return;
+  const dt = Math.min(now - sim.last, 50);
+  sim.last = now;
+  if (sim.running) {
+    const steps = 2;
+    for (let i = 0; i < steps; i++) Matter.Engine.update(sim.engine, (dt * sim.speed) / steps);
+    sim.time += (dt * sim.speed) / 1000;
+    for (const l of sim.links) {
+      if (!l.free) continue;
+      const { x, y } = l.body.position, a = l.body.angle;
+      const ca = Math.cos(a), sa = Math.sin(a);
+      l.item.pts = l.local.map(([px, py]) => [x + px * ca - py * sa, y + px * sa + py * ca]);
+      touch(l.item);
+    }
+  }
+  requestRender();
+  requestAnimationFrame(simTick);
+}
+
+// ---------- force arrows ----------
+function arrow(c, x, y, dx, dy, color, label) {
+  const len = Math.hypot(dx, dy);
+  if (len < 3) return;
+  const ux = dx / len, uy = dy / len;
+  c.save();
+  c.strokeStyle = color;
+  c.fillStyle = color;
+  c.lineWidth = 2.4;
+  c.lineCap = 'round';
+  c.beginPath(); c.moveTo(x, y); c.lineTo(x + dx - ux * 6, y + dy - uy * 6); c.stroke();
+  c.beginPath();
+  c.moveTo(x + dx, y + dy);
+  c.lineTo(x + dx - ux * 11 - uy * 5.5, y + dy - uy * 11 + ux * 5.5);
+  c.lineTo(x + dx - ux * 11 + uy * 5.5, y + dy - uy * 11 - ux * 5.5);
+  c.closePath(); c.fill();
+  if (label) {
+    c.font = `italic 600 13px ${getComputedStyle(document.body).fontFamily}`;
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.fillText(label, x + dx + ux * 14, y + dy + uy * 14);
+  }
+  c.restore();
+}
+
+function drawSimOverlay(c) {
+  if (!sim) return;
+  // floor hint
+  if (sim.floor) {
+    const fy = viewH - 90;
+    c.save();
+    c.strokeStyle = 'rgba(24,24,27,0.25)';
+    c.setLineDash([2, 6]);
+    c.beginPath(); c.moveTo(0, fy); c.lineTo(viewW, fy); c.stroke();
+    c.restore();
+  }
+  const g = GRAVITY[sim.g];
+  const ARROW = 46; // screen px for a force of size mg
+  for (const l of sim.links) {
+    if (!l.free) continue;
+    const b = l.body;
+    const [cx, cy] = toScreen(b.position.x, b.position.y);
+    const v = Math.hypot(b.velocity.x, b.velocity.y) * (1000 / 16.67) / PX_PER_M; // m/s
+    if (sim.forces) {
+      if (g > 0) arrow(c, cx, cy, 0, ARROW, '#c8553d', 'mg');
+      // contacts → normal force + friction
+      const seen = new Set();
+      for (const pair of sim.engine.pairs.list) {
+        if (!pair.isActive) continue;
+        if (pair.bodyA.parent !== b && pair.bodyB.parent !== b && pair.bodyA !== b && pair.bodyB !== b) continue;
+        const other = pair.bodyA === b || pair.bodyA.parent === b ? pair.bodyB : pair.bodyA;
+        if (seen.has(other.id)) continue;
+        seen.add(other.id);
+        const sup = pair.collision.supports.filter(Boolean);
+        if (!sup.length) continue;
+        const px = sup.reduce((s, p) => s + p.x, 0) / sup.length, py = sup.reduce((s, p) => s + p.y, 0) / sup.length;
+        let n = { x: pair.collision.normal.x, y: pair.collision.normal.y };
+        if (n.x * (b.position.x - px) + n.y * (b.position.y - py) < 0) n = { x: -n.x, y: -n.y }; // point into the body
+        const up = Math.max(0, -n.y); // cos of the surface angle
+        if (up < 0.05 && g > 0) continue; // walls: skip
+        const N = up; // in units of mg
+        const [sx, sy] = toScreen(px, py);
+        arrow(c, sx, sy, n.x * ARROW * N, n.y * ARROW * N, '#3a6ea5', 'N');
+        // friction along the surface, against the motion (or against sliding)
+        const t = { x: -n.y, y: n.x };
+        const vt = b.velocity.x * t.x + b.velocity.y * t.y;
+        const gt = t.y; // component of "down" along the surface
+        const dir = Math.abs(vt) > 0.02 ? -Math.sign(vt) : -Math.sign(gt);
+        const fMag = Math.abs(vt) > 0.02 ? sim.mu * N : Math.min(sim.mu * 1.4 * N, Math.abs(gt));
+        if (dir && fMag > 0.02) arrow(c, sx, sy, t.x * dir * ARROW * fMag, t.y * dir * ARROW * fMag, '#6a994e', 'f');
+      }
+    }
+    const [, topY] = toScreen(b.position.x, b.bounds.min.y);
+    measureLabel(c, cx, topY - 22, `v = ${v.toFixed(1)} m/s`);
+  }
+  // time
+  measureLabel(c, viewW / 2, 96, `t = ${sim.time.toFixed(1)} s`, true);
+}
+
+// ---------- grabbing objects while it runs ----------
+function simPointerDown(e) {
+  if (!sim) return false;
+  if (e.pointerType === 'touch' && (effectiveInput() === 'pencil' || touches.size > 0)) return false; // fingers still pan
+  const [wx, wy] = toWorld(e.clientX, e.clientY);
+  const bodies = sim.links.filter((l) => l.free).map((l) => l.body);
+  const hit = Matter.Query.point(bodies, { x: wx, y: wy })[0];
+  if (!hit) return true; // swallow (no drawing during a sim)
+  const body = hit.parent || hit;
+  const local = { x: wx - body.position.x, y: wy - body.position.y };
+  const ca = Math.cos(-body.angle), sa = Math.sin(-body.angle);
+  const c = Matter.Constraint.create({
+    pointA: { x: wx, y: wy }, bodyB: body,
+    pointB: { x: local.x * ca - local.y * sa, y: local.x * sa + local.y * ca },
+    stiffness: 0.08, damping: 0.1, length: 0,
+  });
+  Matter.Composite.add(sim.engine.world, c);
+  sim.grab = { c, id: e.pointerId };
+  canvas.setPointerCapture(e.pointerId);
+  return true;
+}
+function simPointerMove(e) {
+  if (!sim || !sim.grab || sim.grab.id !== e.pointerId) return false;
+  const [wx, wy] = toWorld(e.clientX, e.clientY);
+  sim.grab.c.pointA = { x: wx, y: wy };
+  return true;
+}
+function simPointerUp(e) {
+  if (!sim || !sim.grab || sim.grab.id !== e.pointerId) return false;
+  Matter.Composite.remove(sim.engine.world, sim.grab.c);
+  sim.grab = null;
+  return true;
+}
+
+// ---------- sim bar ----------
+function syncSimBar() {
+  if (!sim) return;
+  $('#simPlay').innerHTML = sim.running
+    ? '<svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg>'
+    : '<svg viewBox="0 0 24 24"><path d="M7 5l12 7-12 7z"/></svg>';
+  $('#simPlay').title = sim.running ? 'Pause' : 'Play';
+  $('#simForces').classList.toggle('on', sim.forces);
+  $('#simFloor').classList.toggle('on', sim.floor);
+  $('#simGravity').value = sim.g;
+  $('#simMu').value = sim.mu;
+  $('#simMuOut').textContent = 'μ ' + sim.mu.toFixed(2);
+  $('#simSpeed').textContent = sim.speed === 1 ? '1×' : sim.speed + '×';
+}
+$('#simPlay').addEventListener('click', () => { sim.running = !sim.running; syncSimBar(); });
+$('#simReset').addEventListener('click', () => { resetSim(); syncSimBar(); });
+$('#simForces').addEventListener('click', () => { sim.forces = !sim.forces; syncSimBar(); });
+$('#simFloor').addEventListener('click', () => { sim.floor = !sim.floor; resetSim(); syncSimBar(); });
+$('#simSpeed').addEventListener('click', () => {
+  sim.speed = sim.speed === 1 ? 0.25 : sim.speed === 0.25 ? 0.5 : 1;
+  syncSimBar();
+});
+$('#simGravity').addEventListener('change', (e) => { sim.g = e.target.value; setGravity(); syncSimBar(); });
+$('#simMu').addEventListener('input', (e) => {
+  sim.mu = parseFloat(e.target.value);
+  for (const b of Matter.Composite.allBodies(sim.engine.world)) {
+    b.friction = sim.mu;
+    b.frictionStatic = sim.mu * 1.4;
+  }
+  syncSimBar();
+});
+$('#simDone').addEventListener('click', () => stopSim(false));
+$('#simKeep').addEventListener('click', () => { stopSim(true); toast('Kept where everything landed (undo to go back)'); });
+$('#physicsBtn').addEventListener('click', () => (sim ? stopSim(false) : startSim()));
+
+// pin / free a shape for sims (selection menu)
+$('#selPhysBtn').addEventListener('click', () => {
+  const only = state.selection.size === 1 ? [...state.selection][0] : null;
+  if (!only || only.t !== 'shape') return;
+  checkpoint();
+  only.phys = physRole(only) === 'free' ? 'pinned' : 'free';
+  afterChange();
+  toast(only.phys === 'free' ? 'This will fall and move in sims' : 'Pinned: this stays put in sims (a ramp, wall or ground)');
+});
+
+/* =========================================================
+   Quick tour
+   ========================================================= */
+const tourDialog = $('#tourDialog');
+function showTour() {
+  tourDialog.showModal();
+}
+$('#tourDone').addEventListener('click', () => {
+  tourDialog.close();
+  prefs.tourDone = true;
+  savePrefs();
+});
+tourDialog.addEventListener('close', () => { prefs.tourDone = true; savePrefs(); });
+$('#helpBtn').addEventListener('click', showTour);
+
+/* =========================================================
+   Cloud: accounts, sync, sharing, live collaboration (Supabase)
+   ========================================================= */
+const SUPA_URL = 'https://eocxwmapxzpodifcbndz.supabase.co';
+const SUPA_KEY = DEFAULT_MATH_KEY; // the project's publishable key (safe to be public)
+const SUPA_JS = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
+const PEER_COLORS = ['#c8553d', '#3a6ea5', '#6a994e', '#5e548e', '#e08e45', '#2a9d8f', '#d4729b'];
+
+let supa = null;
+let supaLoading = null;
+let me = null; // { id, email, name, color }
+let pendingShare = new URLSearchParams(location.search).get('board');
+
+function colorFor(id) {
+  let h = 0;
+  for (const ch of id) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return PEER_COLORS[h % PEER_COLORS.length];
+}
+
+function getSupa() {
+  if (supa) return Promise.resolve(supa);
+  if (!supaLoading) {
+    supaLoading = (async () => {
+      try {
+        const mod = await import(SUPA_JS);
+        supa = mod.createClient(SUPA_URL, SUPA_KEY, {
+          auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
+        });
+        supa.auth.onAuthStateChange((_ev, session) => setTimeout(() => onAuth(session), 0));
+        const { data } = await supa.auth.getSession();
+        await onAuth(data.session);
+        return supa;
+      } catch (e) {
+        console.warn('Cloud unavailable:', e);
+        supaLoading = null;
+        return null;
+      }
+    })();
+  }
+  return supaLoading;
+}
+
+async function onAuth(session) {
+  const was = me && me.id;
+  me = session && session.user
+    ? { id: session.user.id, email: session.user.email, name: (session.user.email || 'friend').split('@')[0], color: colorFor(session.user.id) }
+    : null;
+  updateAccountUI();
+  if (me && me.id !== was) {
+    await syncAll();
+    if (pendingShare) openSharedBoard(pendingShare);
+    else joinRoom();
+  }
+  if (!me) {
+    leaveRoom();
+    if (pendingShare && !promptedShare) {
+      // opened a friend's link while signed out → ask to sign in, then open it
+      promptedShare = true;
+      toast('Sign in to open the board your friend shared');
+      $('#settingsBtn').click();
+    }
+  }
+}
+let promptedShare = false;
+
+// ---------- account UI (inside Settings) ----------
+function updateAccountUI() {
+  const box = $('#accountBox');
+  if (!box) return;
+  box.querySelector('.acct-in').classList.toggle('hidden', !me);
+  box.querySelector('.acct-out').classList.toggle('hidden', !!me);
+  if (me) {
+    $('#acctEmail').textContent = me.email;
+    $('#acctAvatar').textContent = me.name.slice(0, 1).toUpperCase();
+    $('#acctAvatar').style.background = me.color;
+  }
+  $('#settingsBtn').classList.toggle('signed-in', !!me);
+  if (me) $('#settingsBtn').innerHTML = `<span class="me-dot" style="background:${me.color}">${me.name.slice(0, 1).toUpperCase()}</span>`;
+  if (me) $('#homeAcct').innerHTML = $('#settingsBtn').innerHTML;
+}
+
+async function authAction(kind) {
+  const email = $('#acctEmailInput').value.trim();
+  const password = $('#acctPassInput').value;
+  const msg = $('#acctMsg');
+  msg.classList.remove('err');
+  if (!email || (kind !== 'magic' && password.length < 6)) {
+    msg.textContent = kind === 'magic' ? 'Type your email first' : 'Email + a password with at least 6 characters';
+    msg.classList.add('err');
+    return;
+  }
+  msg.textContent = 'One sec…';
+  const s = await getSupa();
+  if (!s) { msg.textContent = 'Can’t reach the server, check your internet'; msg.classList.add('err'); return; }
+  const redirect = location.origin + location.pathname;
+  let res;
+  if (kind === 'signin') res = await s.auth.signInWithPassword({ email, password });
+  else if (kind === 'signup') res = await s.auth.signUp({ email, password, options: { emailRedirectTo: redirect } });
+  else res = await s.auth.signInWithOtp({ email, options: { emailRedirectTo: redirect } });
+  if (res.error) {
+    msg.textContent = res.error.message;
+    msg.classList.add('err');
+    return;
+  }
+  if (kind === 'signup' && !res.data.session) msg.textContent = '📬 Check your email to confirm, then sign in.';
+  else if (kind === 'magic') msg.textContent = '📬 Check your email for a sign-in link.';
+  else msg.textContent = '';
+}
+
+// ---------- syncing boards ----------
+const boardData = (b) => ({
+  bg: b.bg, paper: b.paper, snap: b.snap, infinite: b.infinite, gridSnap: b.gridSnap,
+  mathMode: b.mathMode, mathAuto: b.mathAuto, geoMarks: b.geoMarks, measure: b.measure, items: b.items,
+});
+function applyCloudRow(local, row) {
+  Object.assign(local, row.data || {}, {
+    name: row.name, cloudId: row.id, owner: row.owner, linkAccess: row.link_access,
+    cloudUpdated: Date.parse(row.updated_at), updated: Date.parse(row.updated_at),
+  });
+  local.shared = !!me && row.owner !== me.id;
+  local.items = Array.isArray(local.items) ? local.items : [];
+  if (!local.opened) local.needsFit = true; // first open on this device: zoom to what's there
+  ensureIds(local);
+}
+
+async function syncAll() {
+  const s = await getSupa();
+  if (!s || !me) return;
+  const { data: rows, error } = await s.from('slatenest_boards').select('id, owner, name, data, link_access, updated_at').eq('owner', me.id);
+  if (error) {
+    if (/does not exist|schema cache/i.test(error.message)) toast('Cloud sync isn’t set up yet: run supabase/schema.sql once (see README)');
+    else toast('Sync failed: ' + error.message);
+    return;
+  }
+  for (const row of rows) {
+    let local = db.boards.find((b) => b.cloudId === row.id);
+    if (!local) {
+      local = newBoard({ name: row.name });
+      db.boards.push(local);
+      applyCloudRow(local, row);
+    } else if (Date.parse(row.updated_at) > (local.cloudUpdated || 0) && !local.cloudDirty) {
+      applyCloudRow(local, row);
+      if (local === board) { touchAll(); afterRemoteChange(); }
+    }
+  }
+  // upload boards that only exist on this device
+  for (const b of db.boards) if (!b.cloudId && !b.shared) await pushBoard(b);
+  store(LS_BOARDS, db);
+  if (!$('#home').classList.contains('hidden')) renderHome();
+}
+
+const pushTimers = new Map();
+function queueCloudPush(b) {
+  if (!me || !supa) return;
+  if (b.shared && b.linkAccess !== 'edit') return; // view-only
+  b.cloudDirty = true;
+  clearTimeout(pushTimers.get(b.id));
+  pushTimers.set(b.id, setTimeout(() => pushBoard(b), 1500));
+}
+
+async function pushBoard(b) {
+  const s = await getSupa();
+  if (!s || !me) return;
+  if (!db.boards.includes(b)) return; // scratch / deleted
+  try {
+    if (!b.cloudId) {
+      const { data, error } = await s.from('slatenest_boards').insert({ name: b.name, data: boardData(b) }).select('id, owner, updated_at, link_access').single();
+      if (error) throw error;
+      Object.assign(b, { cloudId: data.id, owner: data.owner, linkAccess: data.link_access, cloudUpdated: Date.parse(data.updated_at), shared: false });
+      if (b === board) joinRoom();
+    } else if (!b.shared) {
+      const { data, error } = await s.from('slatenest_boards').update({ name: b.name, data: boardData(b), updated_at: new Date().toISOString() }).eq('id', b.cloudId).select('updated_at').single();
+      if (error) throw error;
+      b.cloudUpdated = Date.parse(data.updated_at);
+    } else {
+      const { data, error } = await s.rpc('slatenest_save_shared', { p_id: b.cloudId, p_data: boardData(b) });
+      if (error) throw error;
+      b.cloudUpdated = Date.parse(data);
+    }
+    b.cloudDirty = false;
+    store(LS_BOARDS, db);
+  } catch (e) {
+    console.warn('Cloud save failed', e);
+  }
+}
+
+async function deleteCloudBoard(b) {
+  if (!b.cloudId || b.shared) return;
+  const s = await getSupa();
+  if (s && me) await s.from('slatenest_boards').delete().eq('id', b.cloudId);
+}
+
+// ---------- opening a friend's share link ----------
+async function openSharedBoard(id) {
+  const s = await getSupa();
+  if (!s) return;
+  if (!me) {
+    toast('Sign in to open this shared board');
+    $('#settingsBtn').click();
+    return;
+  }
+  pendingShare = null;
+  history.replaceState(null, '', location.pathname);
+  const { data, error } = await s.rpc('slatenest_get_board', { p_id: id });
+  if (error || !data || !data.length) {
+    toast(error ? 'Couldn’t open it: ' + error.message : 'That board isn’t shared (or the link is wrong)');
+    return;
+  }
+  const row = data[0];
+  let local = db.boards.find((b) => b.cloudId === row.id);
+  if (!local) {
+    local = newBoard({ name: row.name });
+    db.boards.push(local);
+  }
+  applyCloudRow(local, row);
+  store(LS_BOARDS, db);
+  switchBoard(local.id);
+  closeHome();
+  if (local.shared) toast(local.linkAccess === 'edit' ? 'Shared board: you can draw together ✨' : 'Shared board: view only');
+}
+
+// ---------- share dialog ----------
+const shareDialog = $('#shareDialog');
+function shareLink(b) {
+  return location.origin + location.pathname + '?board=' + b.cloudId;
+}
+async function openShare() {
+  shareDialog.showModal();
+  const body = $('#shareBody');
+  const s = await getSupa();
+  if (!s || !me) {
+    body.innerHTML = '<p class="share-note">Sign in to share boards and draw with friends.</p>';
+    const b = document.createElement('button');
+    b.className = 'primary';
+    b.textContent = 'Sign in';
+    b.addEventListener('click', () => { shareDialog.close(); $('#settingsBtn').click(); });
+    body.appendChild(b);
+    return;
+  }
+  if (!board.cloudId) {
+    body.innerHTML = '<p class="share-note">Uploading this board…</p>';
+    await pushBoard(board);
+    if (!board.cloudId) { body.innerHTML = '<p class="share-note err">Couldn’t upload. Is the database set up? (see README)</p>'; return; }
+  }
+  renderShareBody();
+}
+function renderShareBody() {
+  const body = $('#shareBody');
+  body.innerHTML = '';
+  if (board.shared) {
+    const p = document.createElement('p');
+    p.className = 'share-note';
+    p.textContent = board.linkAccess === 'edit' ? 'A friend shared this board with you. You can edit it.' : 'A friend shared this board with you (view only).';
+    body.appendChild(p);
+  } else {
+    const seg = document.createElement('div');
+    seg.className = 'seg';
+    for (const [val, label] of [['private', 'Only me'], ['view', 'Anyone with link can view'], ['edit', 'Anyone with link can edit']]) {
+      const l = document.createElement('label');
+      l.innerHTML = `<input type="radio" name="linkAccess" value="${val}"><span>${label}</span>`;
+      const input = l.querySelector('input');
+      input.checked = (board.linkAccess || 'private') === val;
+      input.addEventListener('change', async () => {
+        board.linkAccess = val;
+        const { error } = await supa.from('slatenest_boards').update({ link_access: val }).eq('id', board.cloudId);
+        if (error) toast('Couldn’t change sharing: ' + error.message);
+        renderShareBody();
+      });
+      seg.appendChild(l);
+    }
+    body.appendChild(seg);
+  }
+  if (board.shared || (board.linkAccess && board.linkAccess !== 'private')) {
+    const row = document.createElement('div');
+    row.className = 'share-link';
+    const input = document.createElement('input');
+    input.readOnly = true;
+    input.value = shareLink(board);
+    const copy = document.createElement('button');
+    copy.className = 'primary small';
+    copy.textContent = 'Copy link';
+    copy.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(input.value); copy.textContent = 'Copied ✓'; } catch { input.select(); }
+    });
+    row.append(input, copy);
+    body.appendChild(row);
+    const tip = document.createElement('p');
+    tip.className = 'share-note';
+    tip.textContent = 'Friends sign in (free) and land right on this board. You’ll see each other’s cursors live.';
+    body.appendChild(tip);
+  }
+  // who's here now
+  const here = Object.values(peers);
+  if (here.length) {
+    const h = document.createElement('div');
+    h.className = 'share-here';
+    h.innerHTML = '<b>Here now</b>';
+    for (const p of here) {
+      const d = document.createElement('span');
+      d.className = 'peer';
+      d.style.background = p.color;
+      d.textContent = (p.name || '?').slice(0, 1).toUpperCase();
+      d.title = p.name;
+      h.appendChild(d);
+    }
+    body.appendChild(h);
+  }
+}
+$('#shareBtn').addEventListener('click', openShare);
+
+// ---------- live collaboration ----------
+let room = null;
+let peers = {}; // uid → { name, color }
+const remoteCursors = new Map(); // uid → { x, y, name, color, t }
+const remoteLive = new Map(); // uid → in-progress item
+let lastSent = new Map(); // item id → JSON we last broadcast / received
+
+function ensureIds(b) {
+  for (const it of b.items) if (!it.id) it.id = uid();
+}
+function touchAll() {
+  for (const it of board.items) touch(it);
+}
+function resetLastSent() {
+  lastSent = new Map(board.items.map((it) => [it.id, JSON.stringify(it)]));
+}
+
+async function joinRoom() {
+  leaveRoom();
+  if (!me || !board.cloudId || !db.boards.includes(board)) return;
+  const s = await getSupa();
+  if (!s) return;
+  ensureIds(board);
+  resetLastSent();
+  const ch = s.channel('slatenest:' + board.cloudId, { config: { presence: { key: me.id }, broadcast: { self: false } } });
+  ch.on('broadcast', { event: 'cursor' }, ({ payload }) => {
+    remoteCursors.set(payload.uid, { ...payload, t: Date.now() });
+    requestRender();
+  });
+  ch.on('broadcast', { event: 'live' }, ({ payload }) => {
+    if (payload.item) remoteLive.set(payload.uid, payload.item);
+    else remoteLive.delete(payload.uid);
+    requestRender();
+  });
+  ch.on('broadcast', { event: 'ops' }, ({ payload }) => applyRemoteOps(payload));
+  ch.on('presence', { event: 'sync' }, () => {
+    const st = ch.presenceState();
+    peers = {};
+    for (const [key, metas] of Object.entries(st)) if (key !== me.id && metas[0]) peers[key] = metas[0];
+    for (const id of [...remoteCursors.keys()]) if (!peers[id]) remoteCursors.delete(id);
+    renderPeers();
+  });
+  ch.subscribe((status) => {
+    if (status === 'SUBSCRIBED') ch.track({ name: me.name, color: me.color });
+  });
+  room = { ch, boardId: board.id };
+}
+function leaveRoom() {
+  if (room && supa) supa.removeChannel(room.ch);
+  room = null;
+  peers = {};
+  remoteCursors.clear();
+  remoteLive.clear();
+  renderPeers();
+}
+
+function renderPeers() {
+  const el = $('#peers');
+  el.innerHTML = '';
+  for (const p of Object.values(peers).slice(0, 5)) {
+    const d = document.createElement('span');
+    d.className = 'peer';
+    d.style.background = p.color;
+    d.textContent = (p.name || '?').slice(0, 1).toUpperCase();
+    d.title = p.name + ' is here';
+    el.appendChild(d);
+  }
+  el.classList.toggle('hidden', !Object.keys(peers).length);
+}
+
+let lastCursorSend = 0;
+function sendCursor(sx, sy) {
+  if (!room || !me) return;
+  const now = performance.now();
+  if (now - lastCursorSend < 45) return;
+  lastCursorSend = now;
+  const [x, y] = toWorld(sx, sy);
+  room.ch.send({ type: 'broadcast', event: 'cursor', payload: { uid: me.id, name: me.name, color: me.color, x, y } });
+}
+let lastLiveSend = 0;
+function sendLive(item) {
+  if (!room || !me) return;
+  const now = performance.now();
+  if (item && now - lastLiveSend < 80) return;
+  lastLiveSend = now;
+  room.ch.send({ type: 'broadcast', event: 'live', payload: { uid: me.id, item: item ? JSON.parse(JSON.stringify(item)) : null } });
+}
+
+// after any local change: send just what changed
+function broadcastOps() {
+  if (!room || !me || board.shared && board.linkAccess !== 'edit') return;
+  ensureIds(board);
+  const upserts = [];
+  const now = new Map();
+  for (const it of board.items) {
+    const j = JSON.stringify(it);
+    now.set(it.id, j);
+    if (lastSent.get(it.id) !== j) upserts.push(it);
+  }
+  const deletes = [...lastSent.keys()].filter((id) => !now.has(id));
+  lastSent = now;
+  if (!upserts.length && !deletes.length) return;
+  room.ch.send({ type: 'broadcast', event: 'ops', payload: { upserts, deletes, order: board.items.map((it) => it.id) } });
+}
+
+function applyRemoteOps({ upserts = [], deletes = [], order = null }) {
+  const del = new Set(deletes);
+  board.items = board.items.filter((it) => !del.has(it.id));
+  for (const u of upserts) {
+    const i = board.items.findIndex((it) => it.id === u.id);
+    if (i >= 0) board.items[i] = u;
+    else board.items.push(u);
+  }
+  if (order) {
+    const pos = new Map(order.map((id, i) => [id, i]));
+    board.items.sort((a, b) => (pos.get(a.id) ?? 1e9) - (pos.get(b.id) ?? 1e9));
+  }
+  for (const id of deletes) lastSent.delete(id);
+  for (const u of upserts) lastSent.set(u.id, JSON.stringify(u));
+  for (const it of state.selection) if (!board.items.includes(it)) state.selection.delete(it);
+  afterRemoteChange();
+}
+function afterRemoteChange() {
+  board.updated = Date.now();
+  dirty = true;
+  queueCloudPush(board);
+  requestRender();
+}
+
+function drawRemote(c) {
+  if (!remoteCursors.size && !remoteLive.size) return;
+  // friends' in-progress strokes
+  c.save();
+  c.setTransform(dpr * cam.z, 0, 0, dpr * cam.z, dpr * cam.x, dpr * cam.y);
+  for (const it of remoteLive.values()) {
+    try { drawItem(c, it); } catch { /* ignore */ }
+  }
+  c.restore();
+  // cursors
+  const now = Date.now();
+  for (const [id, cur] of remoteCursors) {
+    if (now - cur.t > 8000) { remoteCursors.delete(id); continue; }
+    const [sx, sy] = toScreen(cur.x, cur.y);
+    c.save();
+    c.translate(sx, sy);
+    c.fillStyle = cur.color;
+    c.strokeStyle = '#fff';
+    c.lineWidth = 1.5;
+    c.beginPath();
+    c.moveTo(0, 0); c.lineTo(0, 17); c.lineTo(4.5, 13); c.lineTo(8, 20); c.lineTo(10.5, 19); c.lineTo(7, 12); c.lineTo(13, 12);
+    c.closePath(); c.fill(); c.stroke();
+    c.font = `600 11.5px ${getComputedStyle(document.body).fontFamily}`;
+    const w = c.measureText(cur.name).width + 12;
+    c.fillStyle = cur.color;
+    c.beginPath();
+    if (c.roundRect) c.roundRect(12, 20, w, 19, 9.5); else c.rect(12, 20, w, 19);
+    c.fill();
+    c.fillStyle = '#fff';
+    c.textBaseline = 'middle';
+    c.fillText(cur.name, 18, 30);
+    c.restore();
+  }
+}
+
+// account buttons
+$('#homeAcct').addEventListener('click', () => $('#settingsBtn').click());
+$('#acctSignIn').addEventListener('click', () => authAction('signin'));
+$('#acctSignUp').addEventListener('click', () => authAction('signup'));
+$('#acctMagic').addEventListener('click', () => authAction('magic'));
+$('#acctSignOut').addEventListener('click', async () => {
+  const s = await getSupa();
+  if (s) await s.auth.signOut();
+  toast('Signed out. Your boards stay on this device');
+});
+$('#acctSync').addEventListener('click', async () => {
+  $('#acctSync').textContent = 'Syncing…';
+  await syncAll();
+  $('#acctSync').textContent = 'Synced ✓';
+  setTimeout(() => ($('#acctSync').textContent = 'Sync now'), 1500);
+});
+
+/* =========================================================
+   Era app switcher (Citenest · Tasknest · Slatenest)
+   ========================================================= */
+const appsMenu = $('#appsMenu');
+document.querySelectorAll('[data-apps]').forEach((btn) =>
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!appsMenu.classList.contains('hidden')) { appsMenu.classList.add('hidden'); return; }
+    appsMenu.classList.remove('hidden');
+    const r = btn.getBoundingClientRect();
+    appsMenu.style.top = r.bottom + 10 + 'px';
+    appsMenu.style.left = clamp(r.right - appsMenu.offsetWidth, 8, window.innerWidth - appsMenu.offsetWidth - 8) + 'px';
+  }));
+document.addEventListener('pointerdown', (e) => {
+  if (!appsMenu.classList.contains('hidden') && !e.target.closest('#appsMenu, [data-apps]')) appsMenu.classList.add('hidden');
+});
+
+/* =========================================================
    Boot
    ========================================================= */
 buildStylePop();
@@ -4208,6 +5541,11 @@ if (cam.x === 0 && cam.y === 0 && cam.z === 1 && !board.items.length) {
 applyBoardChrome();
 setTool('pen');
 openHome(); // start on the home screen
+ensureIds(board);
+try {
+  const hasSession = Object.keys(localStorage).some((k) => k.startsWith('sb-') && k.endsWith('-auth-token'));
+  if (hasSession || pendingShare) getSupa();
+} catch { /* storage blocked */ }
 
 // for quick testing in the console
 window.slatenest = { get board() { return board; }, recognize, prefs };
