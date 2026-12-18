@@ -6174,6 +6174,7 @@ async function pushBoard(b) {
     store(LS_BOARDS, db);
   } catch (e) {
     console.warn('Cloud save failed', e);
+    pushBoard.lastError = e?.message || String(e);
   }
 }
 
@@ -6233,7 +6234,15 @@ async function openShare() {
   if (!board.cloudId) {
     body.innerHTML = '<p class="share-note">Uploading this board…</p>';
     await pushBoard(board);
-    if (!board.cloudId) { body.innerHTML = '<p class="share-note err">Couldn’t upload. Is the database set up? (see README)</p>'; return; }
+    if (!board.cloudId) {
+      const why = pushBoard.lastError || '';
+      const hint = /slatenest_boards|relation|schema cache|does not exist/i.test(why)
+        ? 'The Slatenest table isn’t set up yet: run supabase/schema.sql in Supabase → SQL Editor.'
+        : 'Couldn’t upload this board.';
+      body.innerHTML = '<p class="share-note err"></p>';
+      body.firstChild.textContent = hint + (why ? ' (' + why + ')' : '');
+      return;
+    }
   }
   renderShareBody();
 }
