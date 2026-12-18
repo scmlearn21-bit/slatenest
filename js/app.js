@@ -2,6 +2,7 @@
 import { getStroke } from './vendor/perfect-freehand.js';
 
 const $ = (s) => document.querySelector(s);
+const $$ = (s) => [...document.querySelectorAll(s)];
 const canvas = $('#board');
 const ctx = canvas.getContext('2d');
 
@@ -13,7 +14,7 @@ const PAPERS = {
   white: { label: 'White', color: '#ffffff' },
   cream: { label: 'Cream', color: '#fbf7ee' },
   dark: { label: 'Dark', color: '#1e1f24' },
-  chalk: { label: 'Chalkboard', color: '#24382e' },
+  chalk: { label: 'Blackboard', color: '#22372c' },
   blueprint: { label: 'Blueprint', color: '#1d3b6e' },
 };
 const BACKGROUNDS = {
@@ -83,6 +84,8 @@ function newBoard(opts = {}) {
     gridSnap: opts.gridSnap ?? false,
     mathMode: opts.mathMode ?? true,
     mathAuto: opts.mathAuto ?? true,
+    neatText: opts.neatText ?? true,
+    sketch3d: opts.sketch3d ?? true,
     geoMarks: opts.geoMarks ?? true,
     measure: opts.measure || { len: false, ang: false, area: false },
     cam: { x: 0, y: 0, z: 1 },
@@ -383,12 +386,38 @@ function inkPath(item, last = true) {
   return p;
 }
 
+// blackboard: everything is drawn in grainy chalk
+const isChalk = () => board && board.paper === 'chalk';
+function chalkFill(c, color) {
+  let byCtx = grainCache.get(c);
+  if (!byCtx) grainCache.set(c, (byCtx = new Map()));
+  const key = 'chalk:' + color;
+  let pat = byCtx.get(key);
+  if (pat) return pat;
+  const tile = document.createElement('canvas');
+  tile.width = tile.height = 64;
+  const g = tile.getContext('2d');
+  g.fillStyle = color;
+  g.globalAlpha = 0.92;
+  g.fillRect(0, 0, 64, 64);
+  let seed = 11;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  g.globalCompositeOperation = 'destination-out'; // little gaps where chalk skipped the board
+  for (let i = 0; i < 700; i++) {
+    g.globalAlpha = 0.3 + rnd() * 0.7;
+    g.fillRect(rnd() * 64, rnd() * 64, 0.8 + rnd() * 1.6, 0.8 + rnd() * 1.2);
+  }
+  g.globalCompositeOperation = 'source-over';
+  pat = c.createPattern(tile, 'repeat');
+  byCtx.set(key, pat);
+  return pat;
+}
 function fillInk(c, item, p) {
   const color = resolveColor(item.color);
   const brush = brushOf(item);
   const op = item.opacity ?? 1;
   c.globalAlpha = op * (brush === 'highlighter' ? 0.33 : brush === 'pencil' ? 0.9 : 1);
-  c.fillStyle = brush === 'pencil' ? pencilFill(c, color) : color;
+  c.fillStyle = brush === 'highlighter' ? color : isChalk() ? chalkFill(c, color) : brush === 'pencil' ? pencilFill(c, color) : color;
   c.fill(p);
   c.globalAlpha = 1;
 }
@@ -400,7 +429,7 @@ function drawItem(c, item) {
     if (p) fillInk(c, item, p);
   } else if (item.t === 'shape') {
     c.globalAlpha = item.opacity ?? 1;
-    c.strokeStyle = color;
+    c.strokeStyle = isChalk() ? chalkFill(c, color) : color;
     c.lineWidth = item.size;
     c.lineCap = 'round';
     c.lineJoin = 'round';
@@ -419,7 +448,7 @@ function drawItem(c, item) {
     c.stroke();
     c.globalAlpha = 1;
   } else if (item.t === 'text') {
-    c.fillStyle = color;
+    c.fillStyle = isChalk() ? chalkFill(c, color) : color;
     c.textBaseline = 'top';
     c.font = `500 ${item.size}px ${getComputedStyle(document.body).fontFamily}`;
     textLines(item).forEach((line, i) => c.fillText(line, item.x, item.y + i * item.size * 1.25));
@@ -1439,13 +1468,58 @@ function resize() {
 }
 window.addEventListener('resize', resize);
 
+let dustTile = null;
+function chalkDust(c) {
+  if (!dustTile) {
+    dustTile = document.createElement('canvas');
+    dustTile.width = dustTile.height = 512;
+    const g = dustTile.getContext('2d');
+    let seed = 3;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    for (let i = 0; i < 18; i++) { // old eraser smudges, wrapped so the tile has no seams
+      const x = rnd() * 512, y = rnd() * 512, r = 50 + rnd() * 120;
+      for (const [ox, oy] of [[0, 0], [-512, 0], [512, 0], [0, -512], [0, 512]]) {
+        const grd = g.createRadialGradient(x + ox, y + oy, 0, x + ox, y + oy, r);
+        grd.addColorStop(0, 'rgba(255,255,255,0.022)');
+        grd.addColorStop(1, 'rgba(255,255,255,0)');
+        g.fillStyle = grd;
+        g.fillRect(x + ox - r, y + oy - r, r * 2, r * 2);
+      }
+    }
+    for (let i = 0; i < 0; i++) {
+      const x = 0, y = 0, r = 1;
+      const grd = g.createRadialGradient(x, y, 0, x, y, r);
+      grd.addColorStop(0, 'rgba(255,255,255,0)');
+      grd.addColorStop(1, 'rgba(255,255,255,0)');
+      g.fillStyle = grd;
+      g.fillRect(x - r, y - r, r * 2, r * 2);
+    }
+    for (let i = 0; i < 6000; i++) { // dust
+      g.fillStyle = `rgba(255,255,255,${0.02 + rnd() * 0.06})`;
+      g.fillRect(rnd() * 512, rnd() * 512, 1, 1);
+    }
+  }
+  return c.createPattern(dustTile, 'repeat');
+}
 function drawBackground(c, w, h, camera, bg, paper, scale = 1) {
   c.fillStyle = PAPERS[paper].color;
   c.fillRect(0, 0, w, h);
+  if (paper === 'chalk') {
+    const pat = chalkDust(c);
+    pat.setTransform(new DOMMatrix().translate(camera.x % 512, camera.y % 512));
+    c.fillStyle = pat;
+    c.fillRect(0, 0, w, h);
+    // a soft frame, like the edge of a real board
+    const v = c.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.35, w / 2, h / 2, Math.max(w, h) * 0.75);
+    v.addColorStop(0, 'rgba(0,0,0,0)');
+    v.addColorStop(1, 'rgba(0,0,0,0.22)');
+    c.fillStyle = v;
+    c.fillRect(0, 0, w, h);
+  }
   if (bg === 'plain') return;
   const dark = ['dark', 'chalk', 'blueprint'].includes(paper);
-  const minor = dark ? 'rgba(255,255,255,0.13)' : 'rgba(30,40,80,0.11)';
-  const major = dark ? 'rgba(255,255,255,0.24)' : 'rgba(30,40,80,0.2)';
+  const minor = paper === 'chalk' ? 'rgba(255,255,255,0.06)' : dark ? 'rgba(255,255,255,0.13)' : 'rgba(30,40,80,0.11)';
+  const major = paper === 'chalk' ? 'rgba(255,255,255,0.12)' : dark ? 'rgba(255,255,255,0.24)' : 'rgba(30,40,80,0.2)';
 
   // pick a grid step that stays a comfortable size on screen (Ziteboard-style)
   let step = GRID;
@@ -1924,9 +1998,14 @@ function richInto(el, text) {
     } else el.appendChild(document.createTextNode(part));
   });
 }
-async function openSolver() {
-  const sel = [...state.selection];
-  if (!sel.length) return;
+function solveLatex(latex) {
+  state.selection = new Set();
+  openSolver(latex);
+}
+async function openSolver(fromLatex) {
+  const sel = typeof fromLatex === 'string' ? [] : [...state.selection];
+  if (!sel.length && typeof fromLatex !== 'string') return;
+  lessonPanel.classList.add('hidden');
   const run = ++solveRun;
   closeHistoryIfOpen();
   solvePanel.classList.remove('hidden');
@@ -1937,7 +2016,10 @@ async function openSolver() {
   const maths = sel.filter((it) => it.t === 'math');
   const inks = sel.filter((it) => it.t === 'ink');
   const body = { mode: 'solve' };
-  if (maths.length && !inks.length) {
+  if (typeof fromLatex === 'string') {
+    body.latex = fromLatex;
+    texInto(prob, fromLatex);
+  } else if (maths.length && !inks.length) {
     maths.sort((a, b) => a.y - b.y || a.x - b.x);
     body.latex = maths.map((m) => m.latex).join(' \\\\ ');
     texInto(prob, body.latex);
@@ -2000,11 +2082,257 @@ $('#solveNext').addEventListener('click', () => {
 });
 $('#solveAll').addEventListener('click', () => revealUpTo(1e9));
 $('#solveClose').addEventListener('click', () => { solveRun++; solvePanel.classList.add('hidden'); });
-$('#selSolveBtn').addEventListener('click', openSolver);
+$('#selSolveBtn').addEventListener('click', () => openSolver());
 function closeHistoryIfOpen() {
   const h = $('#history');
   if (h && !h.classList.contains('hidden')) $('#histClose').click();
 }
+
+/* ---------- sketch → 3D ----------
+   Draw a solid the way you would on paper (two offset squares for a cube, two flat ovals for a
+   cylinder, an oval + two lines to a point for a cone, a circle with an equator for a sphere,
+   a base + lines to a point for a pyramid) and it becomes a real, spinnable 3D model. */
+let sketchBurst = [];
+let sketchTimer = null;
+function noteSketch(item) {
+  if (board.sketch3d === false) return;
+  const now = Date.now();
+  if (sketchBurst.length && now - sketchBurst[sketchBurst.length - 1].t > 6000) sketchBurst = [];
+  sketchBurst.push({ it: item, t: now });
+  clearTimeout(sketchTimer);
+  sketchTimer = setTimeout(detectSketch3D, 1300);
+}
+const bbW = (b) => b.x1 - b.x0, bbH = (b) => b.y1 - b.y0;
+const bbC = (b) => [(b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2];
+const near = (a, b, r) => a / b > 1 - r && a / b < 1 + r;
+function straightness(item) {
+  const pts = item.pts;
+  let len = 0;
+  for (let i = 1; i < pts.length; i++) len += dist(pts[i - 1], pts[i]);
+  return len ? dist(pts[0], pts[pts.length - 1]) / len : 0;
+}
+function segOf(item) {
+  if (item.t === 'shape' && (item.kind === 'line' || item.kind === 'arrow')) return [item.pts[0], item.pts[item.pts.length - 1]];
+  if (item.t === 'ink' && item.pts.length > 3 && straightness(item) > 0.9) return [item.pts[0], item.pts[item.pts.length - 1]];
+  return null;
+}
+function detectSketch3D() {
+  const items = sketchBurst.map((x) => x.it).filter((it) => board.items.includes(it));
+  if (items.length < 2 || board.sketch3d === false) return;
+  const closed = items.filter((it) => it.t === 'shape' && it.closed);
+  const segs = items.map((it) => ({ it, s: segOf(it) })).filter((x) => x.s && dist(x.s[0], x.s[1]) * cam.z > 25);
+  const quads = closed.filter((it) => it.kind === 'rect' || it.kind === 'quad');
+  const tris = closed.filter((it) => it.kind === 'triangle');
+  const ovals = closed.filter((it) => it.kind === 'ellipse');
+  let made = null;
+
+  // two offset squares/rectangles → box
+  for (let i = 0; i < quads.length && !made; i++) for (let j = i + 1; j < quads.length && !made; j++) {
+    const A = itemBounds(quads[i]), B = itemBounds(quads[j]);
+    if (!near(bbW(A), bbW(B), 0.3) || !near(bbH(A), bbH(B), 0.3)) continue;
+    const [ax, ay] = bbC(A), [bx, by] = bbC(B);
+    const off = Math.hypot(bx - ax, by - ay), size = Math.min(bbW(A), bbH(A));
+    if (off < size * 0.12 || off > size * 1.1) continue;
+    const w = (bbW(A) + bbW(B)) / 2, h = (bbH(A) + bbH(B)) / 2;
+    const d = clamp(off * 2, Math.min(w, h) * 0.5, Math.max(w, h) * 1.6);
+    const cube = near(w, h, 0.18) && near(d, (w + h) / 2, 0.35);
+    made = { kind: 'cube', parts: [quads[i], quads[j]], c: [(ax + bx) / 2, (ay + by) / 2], dims: cube ? { w: (w + h) / 2, h: (w + h) / 2, d: (w + h) / 2 } : { w, h, d } };
+  }
+  // two offset triangles → triangular prism
+  for (let i = 0; i < tris.length && !made; i++) for (let j = i + 1; j < tris.length && !made; j++) {
+    const A = itemBounds(tris[i]), B = itemBounds(tris[j]);
+    if (!near(bbW(A), bbW(B), 0.3) || !near(bbH(A), bbH(B), 0.3)) continue;
+    const [ax, ay] = bbC(A), [bx, by] = bbC(B);
+    const off = Math.hypot(bx - ax, by - ay), size = Math.min(bbW(A), bbH(A));
+    if (off < size * 0.15 || off > size * 2) continue;
+    made = { kind: 'prism', parts: [tris[i], tris[j]], c: [(ax + bx) / 2, (ay + by) / 2], dims: { w: (bbW(A) + bbW(B)) / 2, h: (bbH(A) + bbH(B)) / 2, d: clamp(off * 2, 20, Math.max(bbW(A), bbH(A)) * 2.5) } };
+  }
+  // two flat ovals stacked → cylinder
+  const flat = (b) => bbH(b) < bbW(b) * 0.7;
+  for (let i = 0; i < ovals.length && !made; i++) for (let j = i + 1; j < ovals.length && !made; j++) {
+    const A = itemBounds(ovals[i]), B = itemBounds(ovals[j]);
+    if (!flat(A) || !flat(B) || !near(bbW(A), bbW(B), 0.3)) continue;
+    const [ax, ay] = bbC(A), [bx, by] = bbC(B);
+    if (Math.abs(bx - ax) > bbW(A) * 0.3 || Math.abs(by - ay) < bbH(A) * 0.8) continue;
+    const r = (bbW(A) + bbW(B)) / 4;
+    made = { kind: 'cylinder', parts: [ovals[i], ovals[j]], c: [(ax + bx) / 2, (ay + by) / 2], dims: { w: r * 2, d: r * 2, h: Math.abs(by - ay) } };
+  }
+  // a circle with a flat oval across its middle → sphere
+  for (let i = 0; i < ovals.length && !made; i++) for (let j = 0; j < ovals.length && !made; j++) {
+    if (i === j) continue;
+    const C = itemBounds(ovals[i]), E = itemBounds(ovals[j]);
+    if (!near(bbW(C), bbH(C), 0.2) || !flat(E) || !near(bbW(E), bbW(C), 0.25)) continue;
+    const [cx, cy] = bbC(C), [ex, ey] = bbC(E);
+    if (Math.hypot(ex - cx, ey - cy) > bbW(C) * 0.3) continue;
+    const r = bbW(C) / 2;
+    made = { kind: 'sphere', parts: [ovals[i], ovals[j]], c: [cx, cy], dims: { w: r * 2, h: r * 2, d: r * 2 } };
+  }
+  // lines meeting at one point (an apex) from the edge of a base → cone / pyramid
+  if (!made && segs.length >= 2) {
+    const bases = [...ovals.filter((o) => flat(itemBounds(o))), ...quads, ...tris];
+    for (const base of bases) {
+      if (made) break;
+      const B = itemBounds(base), size = Math.max(bbW(B), bbH(B)), tol = size * 0.22;
+      const corners = base.kind === 'ellipse' ? [[B.x0, (B.y0 + B.y1) / 2], [B.x1, (B.y0 + B.y1) / 2]] : base.pts;
+      // each line: one end near a base corner, the other end is a candidate apex
+      const legs = [];
+      for (const { it, s: sg } of segs) {
+        for (const [p, q] of [[sg[0], sg[1]], [sg[1], sg[0]]]) {
+          if (corners.some((c) => dist(c, p) < tol) && (q[1] < B.y0 - size * 0.25 || q[1] > B.y1 + size * 0.25)) { legs.push({ it, apex: q }); break; }
+        }
+      }
+      if (legs.length < 2) continue;
+      const apex = [legs.reduce((a, l) => a + l.apex[0], 0) / legs.length, legs.reduce((a, l) => a + l.apex[1], 0) / legs.length];
+      if (!legs.every((l) => dist(l.apex, apex) < size * 0.3)) continue;
+      const [bx, by] = bbC(B), h = Math.abs(apex[1] - by);
+      if (base.kind === 'ellipse') {
+        made = { kind: 'cone', parts: [base, ...legs.map((l) => l.it)], c: [bx, (by + apex[1]) / 2], dims: { w: bbW(B), d: bbW(B), h } };
+      } else {
+        made = { kind: 'pyramid', parts: [base, ...legs.map((l) => l.it)], c: [bx, (by + apex[1]) / 2], dims: { w: bbW(B), d: bbW(B) * 0.8, h } };
+      }
+      if (apex[1] > by) made.upsideDown = true;
+    }
+  }
+  if (!made) return;
+
+  // also swallow the connecting edges / dashed lines drawn inside the sketch
+  const parts = new Set(made.parts);
+  const pb = made.parts.map(itemBounds).reduce((a, b) => ({ x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) }));
+  const pad = Math.max(bbW(pb), bbH(pb)) * 0.12;
+  for (const it of items) {
+    if (parts.has(it) || (it.t !== 'ink' && !(it.t === 'shape' && !it.closed))) continue;
+    const b = itemBounds(it);
+    if (b.x0 >= pb.x0 - pad && b.x1 <= pb.x1 + pad && b.y0 >= pb.y0 - pad && b.y1 <= pb.y1 + pad) parts.add(it);
+  }
+  const first = made.parts[0];
+  checkpoint();
+  const so = makeSolid(made.kind, { x0: made.c[0] - made.dims.w / 2, x1: made.c[0] + made.dims.w / 2, y0: made.c[1] - made.dims.h / 2, y1: made.c[1] + made.dims.h / 2 }, first);
+  so.dims = made.dims;
+  so.id = uid();
+  board.items = board.items.filter((it) => !parts.has(it));
+  board.items.push(so);
+  sketchBurst = [];
+  afterChange();
+  showMathChip(so, [...parts]);
+  toast(`Made a 3D ${{ cube: 'box', prism: 'prism', cylinder: 'cylinder', sphere: 'sphere', cone: 'cone', pyramid: 'pyramid' }[made.kind]} · tap it with the arrow tool to spin or resize`);
+}
+
+/* ---------- lesson helper ---------- */
+const lessonPanel = $('#lessonPanel');
+let lessonData = null, lessonTab = 'summary', lessonRun = 0;
+function boardSnapshot() {
+  const items = board.items.filter((it) => it.t !== 'image' || imgCache.get(it.asset)?.ready);
+  if (!items.length) return null;
+  const cv = thumbnail({ ...board, items }, 900, 640);
+  return cv.toDataURL('image/jpeg', 0.82);
+}
+async function openLesson(force = false) {
+  for (const id of ['#solvePanel', '#history']) if (!$(id).classList.contains('hidden')) (id === '#history' ? $('#histClose') : $('#solveClose')).click();
+  lessonPanel.classList.remove('hidden');
+  if (lessonData && !force) return renderLesson();
+  const run = ++lessonRun;
+  const body = $('#lessonBody');
+  $('#lessonTopic').classList.add('hidden');
+  const image = boardSnapshot();
+  if (!image) {
+    body.innerHTML = '<div class="solve-msg">Write or draw something on your board first, then I’ll explain it, show examples and give you practice.</div>';
+    return;
+  }
+  body.innerHTML = '<div class="solve-msg"><div class="solve-spin"></div>Looking at your board…</div>';
+  const latex = board.items.filter((it) => it.t === 'math').map((m) => m.latex).join(' ;\\; ');
+  const res = await callAI({ mode: 'lesson', image, latex: latex || undefined }, (d) => d.lesson);
+  if (run !== lessonRun) return;
+  if (res.error) {
+    body.innerHTML = '';
+    const m = document.createElement('div');
+    m.className = 'solve-msg err';
+    m.textContent = res.error;
+    body.appendChild(m);
+    return;
+  }
+  lessonData = res;
+  renderLesson();
+}
+function renderLesson() {
+  const d = lessonData;
+  const body = $('#lessonBody');
+  body.innerHTML = '';
+  $('#lessonTopic').textContent = d.topic;
+  $('#lessonTopic').classList.remove('hidden');
+  $$('#lessonTabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === lessonTab));
+  if (lessonTab === 'summary') {
+    const ul = document.createElement('ul');
+    ul.className = 'lesson-sum';
+    for (const pt of d.summary) { const li = document.createElement('li'); richInto(li, pt); ul.appendChild(li); }
+    body.appendChild(ul);
+  } else if (lessonTab === 'examples') {
+    for (const ex of d.examples) {
+      const card = lessonCard(ex.title, ex.math, ex.why);
+      card.querySelector('.row').append(lessonBtn('Add to board', () => addLessonMath(ex.math)), lessonBtn('Solve it', () => solveLatex(ex.math)));
+      body.appendChild(card);
+    }
+  } else {
+    d.practice.forEach((q, i) => {
+      const card = lessonCard(`Problem ${i + 1}`, '', q.question);
+      const ans = document.createElement('div');
+      ans.className = 'lesson-ans locked';
+      ans.title = 'Tap to check your answer';
+      texInto(ans, q.answer, 7.5);
+      ans.addEventListener('click', () => ans.classList.remove('locked'));
+      card.insertBefore(ans, card.querySelector('.row'));
+      const row = card.querySelector('.row');
+      if (q.math) row.append(lessonBtn('Add to board', () => addLessonMath(q.math)), lessonBtn('Show steps', () => solveLatex(q.math)));
+      else row.append(lessonBtn('Add to board', () => addLessonText(q.question)));
+      body.appendChild(card);
+    });
+  }
+}
+function lessonCard(title, math, why) {
+  const card = document.createElement('div');
+  card.className = 'lesson-card';
+  card.innerHTML = '<div class="t"></div><div class="m"></div><div class="w"></div><div class="row"></div>';
+  card.querySelector('.t').textContent = title;
+  if (math) texInto(card.querySelector('.m'), math); else card.querySelector('.m').remove();
+  richInto(card.querySelector('.w'), why);
+  return card;
+}
+function lessonBtn(label, fn) {
+  const b = document.createElement('button');
+  b.textContent = label;
+  b.addEventListener('click', fn);
+  return b;
+}
+// drop new stuff just below what's already on the board, in view
+function freeSpot() {
+  const [cx, cy] = toWorld(viewW / 2 - 120, viewH / 2);
+  const near = board.items.filter((it) => it.t !== 'image').map(itemBounds);
+  let y = cy;
+  for (const b of near) if (b.x1 > cx - 200 && b.x0 < cx + 400 && b.y1 > y - 30 && b.y0 < y + 60) y = b.y1 + 40;
+  return [cx, y];
+}
+function addLessonMath(latex) {
+  if (!latex) return;
+  checkpoint();
+  const [x, y] = freeSpot();
+  const item = { t: 'math', latex, x, y, size: 36 / cam.z, color: 'ink', id: uid() };
+  board.items.push(item);
+  touch(item);
+  afterChange();
+  toast('Added to your board');
+}
+function addLessonText(text) {
+  checkpoint();
+  const [x, y] = freeSpot();
+  const item = { t: 'text', text: text.replace(/\$/g, ''), x, y, size: 22 / cam.z, color: 'ink', id: uid() };
+  board.items.push(item);
+  touch(item);
+  afterChange();
+  toast('Added to your board');
+}
+$('#lessonBtn').addEventListener('click', () => (lessonPanel.classList.contains('hidden') ? openLesson() : lessonPanel.classList.add('hidden')));
+$('#lessonRefresh').addEventListener('click', () => openLesson(true));
+$('#lessonClose').addEventListener('click', () => { lessonRun++; lessonPanel.classList.add('hidden'); });
+$$('#lessonTabs button').forEach((b) => b.addEventListener('click', () => { lessonTab = b.dataset.tab; if (lessonData) renderLesson(); }));
 
 // type exact sizes for a selected 3D solid (1 grid square = 1 unit)
 const DIM_FIELDS = {
@@ -2386,6 +2714,8 @@ function armHold() {
   if (board.snap === 'off' || live.item.tool !== 'pen') return;
   drag.holdTimer = setTimeout(() => {
     if (!drag || drag.kind !== 'draw' || !live || live.shape) return;
+    const hb = boundsOf(live.item.pts);
+    if (Math.hypot(hb.x1 - hb.x0, hb.y1 - hb.y0) * cam.z < 70) return; // writing, not a shape
     const shape = recognize(live.item.pts);
     if (shape) {
       live.shape = gridSnapShape(shape);
@@ -2546,12 +2876,14 @@ function endDrag() {
       if (shape) {
         const item = { t: 'shape', kind: shape.kind, color: live.item.color, size: live.item.brush === 'marker' ? live.item.size * 1.6 : live.item.size, opacity: live.item.opacity, pts: shape.pts, closed: shape.closed };
         board.items.push(item);
-        state.selection = new Set([item]); // so it can be resized right away
+        state.selection.clear(); // keep drawing; the select tool resizes it
+        noteSketch(item);
       } else {
         const it = live.item;
         it.pts = it.pts.map((p) => [+p[0].toFixed(2), +p[1].toFixed(2), +p[2].toFixed(3)]);
         board.items.push(it);
         queueAutoMath(it);
+        noteSketch(it);
       }
       live = null;
       afterChange();
@@ -3364,7 +3696,7 @@ function buildBoardChips() {
 
 function openBoardDialog(target) {
   editingBoard = target;
-  const src = target || { name: '', bg: 'grid', paper: 'white', snap: 'auto', infinite: true, gridSnap: false, mathMode: true, mathAuto: true, geoMarks: true };
+  const src = target || { name: '', bg: 'grid', paper: 'white', snap: 'auto', infinite: true, gridSnap: false, mathMode: true, mathAuto: true, neatText: true, sketch3d: true, geoMarks: true };
   draft = { bg: src.bg, paper: src.paper };
   $('#boardDialogTitle').textContent = target ? 'Board settings' : 'New board';
   $('#boardOkBtn').textContent = target ? 'Save' : 'Create';
@@ -3374,6 +3706,8 @@ function openBoardDialog(target) {
   boardForm.gridSnap.checked = src.gridSnap;
   boardForm.mathMode.checked = !!src.mathMode;
   boardForm.mathAuto.checked = src.mathAuto !== false;
+  boardForm.neatText.checked = src.neatText !== false;
+  boardForm.sketch3d.checked = src.sketch3d !== false;
   boardForm.geoMarks.checked = src.geoMarks !== false;
   buildBoardChips();
   boardDialog.showModal();
@@ -3390,6 +3724,8 @@ boardDialog.addEventListener('close', () => {
     gridSnap: boardForm.gridSnap.checked,
     mathMode: boardForm.mathMode.checked,
     mathAuto: boardForm.mathAuto.checked,
+    neatText: boardForm.neatText.checked,
+    sketch3d: boardForm.sketch3d.checked,
     geoMarks: boardForm.geoMarks.checked,
   };
   if (editingBoard) {
@@ -3813,6 +4149,22 @@ function rasterizeStrokes(items) {
 const DEFAULT_MATH_URL = 'https://eocxwmapxzpodifcbndz.supabase.co/functions/v1/read-math';
 const DEFAULT_MATH_KEY = 'sb_publishable_0G45RuhkTt8U9r2Ot3z_sg_17t1wC7L';
 
+async function callAI(payload, ok) {
+  const custom = (prefs.mathUrl || '').trim();
+  const url = custom || DEFAULT_MATH_URL;
+  const key = custom ? (prefs.mathKey || '').trim() : DEFAULT_MATH_KEY;
+  try {
+    const headers = { 'Content-Type': 'application/json' };
+    if (key) { headers.Authorization = 'Bearer ' + key; headers.apikey = key; }
+    const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(payload) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.error) throw new Error(/POST only|Send \{/.test(data.error || '') ? 'The AI needs an update: redeploy the read-math function from the repo' : data.error || 'HTTP ' + res.status);
+    if (!ok(data)) throw new Error('The AI needs an update: redeploy the read-math function from the repo');
+    return data;
+  } catch (e) {
+    return { error: e.message === 'Failed to fetch' ? 'Couldn’t reach the AI, check your internet' : e.message || String(e) };
+  }
+}
 async function callMathFn(payload) {
   const custom = (prefs.mathUrl || '').trim();
   const url = custom || DEFAULT_MATH_URL;
@@ -4134,10 +4486,12 @@ let pendingInk = [];
 let autoTimer = null;
 let autoBusy = null; // { bounds } while the reader works
 
+const autoMathOn = () => !!board.mathMode && board.mathAuto !== false;
+const neatOn = () => board.neatText !== false;
 function queueAutoMath(item) {
-  if (!board.mathMode || board.mathAuto === false) return;
+  if (!autoMathOn() && !neatOn()) return;
   if (item.t !== 'ink' || isHighlighter(item)) return;
-  if (looksLikeShape(item)) return;
+  if (looksLikeShape(item) || isDiagramStroke(item)) return;
   // a stroke far away from the current group starts a new group
   if (pendingInk.length) {
     const g = strokesBounds(pendingInk);
@@ -4157,6 +4511,45 @@ function queueAutoMath(item) {
     pendingInk = [];
     autoConvert(group);
   }, 1000);
+}
+
+// long straight strokes touching a shape are part of a drawing (cube edges, a cone's sides…)
+function isDiagramStroke(item) {
+  const pts = item.pts;
+  if (pts.length < 2) return false;
+  const a = pts[0], b = pts[pts.length - 1];
+  const chord = dist(a, b);
+  let len = 0;
+  for (let i = 1; i < pts.length; i++) len += dist(pts[i - 1], pts[i]);
+  if (chord * cam.z < 55 || chord / Math.max(len, 1) < 0.9) return false;
+  const ib = itemBounds(item);
+  const pad = 14 / cam.z;
+  return board.items.some((it) => (it.t === 'shape' || it.t === 'solid') && (() => {
+    const b2 = itemBounds(it);
+    return !(ib.x1 < b2.x0 - pad || ib.x0 > b2.x1 + pad || ib.y1 < b2.y0 - pad || ib.y0 > b2.y1 + pad);
+  })());
+}
+// the instant (on-device) read only counts as math if it looks like math;
+// plain letters wait for the AI to say whether they're words
+function looksMathy(latex) {
+  return /[0-9=+\-^_<>/|()\[\]]|\\(frac|sqrt|int|sum|pi|theta|cdot|times|div|le|ge|neq|alpha|beta|infty|lim|log|sin|cos|tan)/.test(latex);
+}
+function placeText(group, text) {
+  const b = strokesBounds(group);
+  const lines = text.split(/\n|\\\\/).map((l) => l.trim()).filter(Boolean);
+  const lineH = (b.y1 - b.y0) / Math.max(lines.length, 1);
+  const item = {
+    t: 'text', text: lines.join('\n'), x: b.x0, y: b.y0,
+    size: clamp(lineH * 0.62, 12 / cam.z, 400), color: group[0].color || 'ink', id: uid(),
+  };
+  checkpoint();
+  board.items = board.items.filter((it) => !group.includes(it));
+  board.items.push(item);
+  touch(item);
+  item.y = (b.y0 + b.y1) / 2 - (lines.length * item.size * 1.25) / 2;
+  touch(item);
+  afterChange();
+  return item;
 }
 
 function looksLikeShape(item) {
@@ -4205,15 +4598,16 @@ async function autoConvert(group) {
   // start the AI read right away (in parallel with the instant one)
   const aiPromise = mode === 'local' ? null : readHandwriting(rasterizeStrokes(group), 'auto');
 
-  // 1) instant on-device read → convert immediately
+  // 1) instant on-device read: convert right away only if it clearly looks like math
   let item = null;
-  if (mode !== 'ai') {
+  if (mode !== 'ai' && autoMathOn()) {
     const local = await readLocal(group);
-    if (local && !isLoneLoop(group, local) && stillThere() && (await isRenderable(local)) && stillThere()) {
+    const sure = local && (looksMathy(local) || (mode === 'local' && /^[a-zA-Z]{1,2}$/.test(local.trim())));
+    if (sure && !isLoneLoop(group, local) && stillThere() && (await isRenderable(local)) && stillThere()) {
       item = placeMath(group, local);
       autoBusy = null;
       requestRender();
-      showMathChip(item);
+      showMathChip(item, group);
     }
   }
   if (!aiPromise) {
@@ -4222,7 +4616,7 @@ async function autoConvert(group) {
     return;
   }
 
-  // 2) AI double-check → fix the instant result, or undo it if it was a drawing
+  // 2) the AI decides: math, words, or a drawing
   const res = await aiPromise;
   autoBusy = null;
   requestRender();
@@ -4231,20 +4625,26 @@ async function autoConvert(group) {
   if (!ai) {
     if (!item && res.error && !autoConvert.warned) {
       autoConvert.warned = true;
-      toast('Math reader unavailable (' + res.error + ')');
+      toast('Handwriting reader unavailable (' + res.error + ')');
     }
     return;
   }
+  const words = ai.match(/^TEXT:\s*([\s\S]*)$/i);
+  const drawing = /^none$/i.test(ai);
+  const putInkBack = () => {
+    board.items = board.items.filter((it) => it !== item);
+    board.items.push(...group);
+    afterChange();
+    hideMathChip();
+  };
   if (item) {
     if (!board.items.includes(item)) return; // user already deleted/changed it
-    if (/^none$/i.test(ai)) {
-      // it was a drawing after all → put the ink back
-      board.items = board.items.filter((it) => it !== item);
-      board.items.push(...group);
-      afterChange();
-      hideMathChip();
+    if (words) {
+      putInkBack();
+      if (neatOn() && words[1].trim() && stillThere()) showMathChip(placeText(group, words[1].trim()), group);
       return;
     }
+    if (drawing) return putInkBack();
     if (ai !== item.latex && (await isRenderable(ai))) {
       item.latex = ai;
       touch(item);
@@ -4252,15 +4652,24 @@ async function autoConvert(group) {
     }
     return;
   }
-  if (/^none$/i.test(ai) || isLoneLoop(group, ai) || !stillThere() || !(await isRenderable(ai)) || !stillThere()) return;
-  showMathChip(placeMath(group, ai));
+  if (!stillThere()) return;
+  if (words) {
+    if (neatOn() && words[1].trim()) showMathChip(placeText(group, words[1].trim()), group);
+    return;
+  }
+  if (drawing || !autoMathOn() || isLoneLoop(group, ai) || !(await isRenderable(ai)) || !stillThere()) return;
+  showMathChip(placeMath(group, ai), group);
 }
 
 const mathChip = $('#mathChip');
 let chipItem = null;
 let chipTimer = null;
-function showMathChip(item) {
+let chipGroup = null;
+function showMathChip(item, group = null) {
   chipItem = item;
+  chipGroup = group;
+  $('#chipGraph').classList.toggle('hidden', item.t !== 'math');
+  $('#chipUndo').classList.toggle('hidden', !group);
   placeMathChip();
   mathChip.classList.remove('hidden');
   clearTimeout(chipTimer);
@@ -4270,15 +4679,26 @@ function placeMathChip() {
   if (!chipItem) return;
   const b = itemBounds(chipItem);
   const [x, y] = toScreen(b.x1, b.y0);
-  mathChip.style.left = clamp(x + 10, 8, viewW - 100) + 'px';
+  mathChip.style.left = clamp(x + 10, 8, viewW - 190) + 'px';
   mathChip.style.top = clamp(y - 6, 70, viewH - 120) + 'px';
 }
 function hideMathChip() {
   chipItem = null;
+  chipGroup = null;
   mathChip.classList.add('hidden');
 }
-mathChip.addEventListener('click', () => {
-  if (chipItem) { setGraphLink(null); openGraph(chipItem.latex); }
+$('#chipGraph').addEventListener('click', () => {
+  if (chipItem && chipItem.t === 'math') { setGraphLink(null); openGraph(chipItem.latex); }
+  hideMathChip();
+});
+$('#chipUndo').addEventListener('click', () => {
+  if (chipItem && chipGroup && board.items.includes(chipItem)) {
+    checkpoint();
+    const at = board.items.indexOf(chipItem);
+    board.items.splice(at, 1, ...chipGroup.filter((g) => !board.items.includes(g)));
+    state.selection.clear();
+    afterChange();
+  }
   hideMathChip();
 });
 // "3D" in the selection menu: turn a flat shape into a solid (or switch solid type)
@@ -5666,7 +6086,7 @@ async function authAction(kind) {
 // ---------- syncing boards ----------
 const boardData = (b) => ({
   bg: b.bg, paper: b.paper, snap: b.snap, infinite: b.infinite, gridSnap: b.gridSnap,
-  mathMode: b.mathMode, mathAuto: b.mathAuto, geoMarks: b.geoMarks, measure: b.measure, items: b.items,
+  mathMode: b.mathMode, mathAuto: b.mathAuto, neatText: b.neatText, sketch3d: b.sketch3d, geoMarks: b.geoMarks, measure: b.measure, items: b.items,
 });
 function applyCloudRow(local, row) {
   Object.assign(local, row.data || {}, {

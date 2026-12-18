@@ -38,6 +38,9 @@
     <button id="helpBtn" class="icon-btn" title="Quick tour">
       <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 114 2c-.9.6-1.5 1.1-1.5 2.3"/><path d="M12 17h.01"/></svg>
     </button>
+    <button id="lessonBtn" class="icon-btn" title="Lesson helper: summary, examples and practice for what's on your board">
+      <svg viewBox="0 0 24 24"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg>
+    </button>
     <button id="historyBtn" class="icon-btn" title="Version history">
       <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 103-6.7"/><path d="M3 4v4h4"/><path d="M12 7v5l3 2"/></svg>
     </button>
@@ -201,6 +204,8 @@
       <label class="toggle"><input type="checkbox" name="gridSnap"><span>Snap shapes to grid</span></label>
       <label class="toggle"><input type="checkbox" name="mathMode"><span>Math mode <small class="toggle-sub">Handwritten math turns into clean math text. The ∑ lasso converts on demand</small></span></label>
       <label class="toggle"><input type="checkbox" name="mathAuto"><span>Auto-convert as I write <small class="toggle-sub">Pause after writing an equation and it converts by itself</small></span></label>
+      <label class="toggle"><input type="checkbox" name="neatText"><span>Neat handwriting <small class="toggle-sub">Handwritten words clean up into tidy text</small></span></label>
+      <label class="toggle"><input type="checkbox" name="sketch3d"><span>Sketch → 3D <small class="toggle-sub">Draw a cube, cylinder, cone, sphere or pyramid like on paper and it becomes a 3D model</small></span></label>
 
       <div class="dialog-actions">
         <button value="cancel" class="ghost">Cancel</button>
@@ -337,6 +342,21 @@
     </div>
   </aside>
 
+  <aside id="lessonPanel" class="float hidden">
+    <div class="hist-head">
+      <span>Lesson helper</span>
+      <button id="lessonRefresh" class="mini" title="Look at my board again"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 10-2.3 5.7"/><path d="M20 4v7h-7"/></svg></button>
+      <button id="lessonClose" class="mini" title="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+    <div id="lessonTopic" class="lesson-topic hidden"></div>
+    <div class="lesson-tabs seg" id="lessonTabs">
+      <button data-tab="summary" class="active">Summary</button>
+      <button data-tab="examples">Examples</button>
+      <button data-tab="practice">Practice</button>
+    </div>
+    <div id="lessonBody"></div>
+  </aside>
+
   <aside id="history" class="float hidden">
     <div class="hist-head">
       <span>Version history</span>
@@ -372,10 +392,10 @@
   </div>
 
   <!-- floating "graph it" chip after auto-convert -->
-  <button id="mathChip" class="float hidden">
-    <svg viewBox="0 0 24 24"><path d="M4 4v16h16"/><path d="M7 16c3-9 6-9 9-4s3 1 4-3"/></svg>
-    <span>Graph</span>
-  </button>
+  <div id="mathChip" class="float hidden">
+    <button id="chipUndo" title="Put my handwriting back"><svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 010 12h-3"/></svg><span>Undo</span></button>
+    <button id="chipGraph" title="Graph it"><svg viewBox="0 0 24 24"><path d="M4 4v16h16"/><path d="M7 16c3-9 6-9 9-4s3 1 4-3"/></svg><span>Graph</span></button>
+  </div>
 
   <!-- graphing calculator -->
   <div id="graph" class="float hidden">

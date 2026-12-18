@@ -11,6 +11,14 @@ An infinite, Ziteboard-style whiteboard made for iPad + Apple Pencil (and finger
 - **Auto math**: in math mode, write an equation and pause, and it turns into clean math by itself
 - **Graphing calculator**: tap *Graph* on any equation (or the graph button in the toolbar). It's a floating panel you can drag, resize and 📌 pin so it stays open while you draw. It marks x-intercepts, and for equations like `x^2 = 4` it plots both sides and marks the solutions
 
+## v0.8
+- **Writing stays writing:** the reader tells math from words from drawings. Math → math text, words → neat typed text, drawings stay ink. Every conversion has an Undo chip
+- **Neat handwriting** (board setting): handwritten words clean up into tidy text
+- **Sketch → 3D** (board setting): draw a box (two offset squares), cylinder (two ovals), cone (oval + lines to a point), sphere (circle + equator), pyramid or prism like on paper and it becomes a 3D model
+- **Lesson helper** (✦ button): topic, summary, worked examples and practice problems for what's on your board
+- **Blackboard** paper with chalk-textured ink
+- Redeploy `supabase/functions/read-math` to turn on neat handwriting + the lesson helper
+
 ## v0.7
 - **Import worksheets:** PDF or photo (button in the toolbar, drag & drop, or paste). Pages sit under your ink; the eraser leaves them alone
 - **Step-by-step solver:** select a problem, tap Solve, uncover each step

@@ -20,7 +20,18 @@ const PROMPT =
   'If part of it is words, wrap them in \\text{}.';
 
 const AUTO_EXTRA =
-  'If the image is a drawing, diagram, doodle or plain words rather than math, reply with exactly NONE.';
+  'First decide what it is. MATH (an equation, expression, number, or even a single variable like x): reply with the LaTeX. ' +
+  'Ordinary handwritten WORDS or sentences that are not math: reply with TEXT: followed by the exact words (fix nothing, keep line breaks as \\n). ' +
+  'A drawing, diagram, shape, sketch, arrow or doodle: reply with exactly NONE.';
+
+const LESSON_PROMPT =
+  'You are a friendly teacher looking at a student\'s whiteboard (image below, plus any typed math listed after it). ' +
+  'Work out the topic and help them learn it. Reply with ONLY JSON in this shape: ' +
+  '{"topic":"<2-5 words>","summary":["<3-5 short bullet points that explain the key ideas, may use $...$ for math>"],' +
+  '"examples":[{"title":"<short>","math":"<LaTeX, no $>","why":"<one sentence>"}],' +
+  '"practice":[{"question":"<the question, may use $...$>","math":"<the problem as LaTeX if it is math, else empty>","answer":"<final answer, LaTeX or short words>"}]}. ' +
+  'Give 2-3 examples and 3-4 practice problems that get a little harder each time. Match the level of what is on the board. ' +
+  'If the board is empty or has nothing to teach, reply {"error":"Write or draw something first"}.';
 
 const REF_NOTE =
   'The FIRST image is a reference sheet of this person\'s handwriting: each box has the typed character ' +
@@ -146,6 +157,7 @@ Deno.serve(async (req) => {
   try {
     const { image, mode, reference, latex: givenLatex } = await req.json();
     if (mode === 'solve') return await solve(image, givenLatex);
+    if (mode === 'lesson') return await lesson(image, givenLatex);
     const main = parseDataUrl(image);
     if (!main) return json({ error: 'Send { image: "data:image/png;base64,..." }' }, 400);
     if (main.b64.length > 4_000_000) return json({ error: 'Image too big' }, 413);
@@ -194,4 +206,32 @@ async function solve(image: unknown, latex: unknown) {
   }));
   if (!steps.length) return json({ error: 'Couldn’t work that one out, try again' }, 422);
   return json({ problem: clean(String(out.problem || tex)), steps, answer: clean(String(out.answer || '')) });
+}
+
+async function lesson(image: unknown, latex: unknown) {
+  const img = parseDataUrl(image);
+  const tex = typeof latex === 'string' ? latex.slice(0, 3000) : '';
+  if (!img && !tex) return json({ error: 'Write or draw something first' }, 400);
+  if (img && img.b64.length > 4_000_000) return json({ error: 'Board too big' }, 413);
+  const prompt = LESSON_PROMPT + (tex ? '\n\nTyped math on the board: ' + tex : '');
+  const opts: Opts = { json: true, maxTokens: 4000, think: 'LOW' };
+  const gemini = Deno.env.get('GEMINI_API_KEY');
+  const claude = Deno.env.get('ANTHROPIC_API_KEY');
+  let raw = '';
+  const images = img ? [img] : [];
+  if (gemini) raw = await withGemini(images, gemini, prompt, opts);
+  else if (claude) raw = await withClaude(images, claude, prompt, opts);
+  else return json({ error: 'No AI key set on the server' }, 500);
+  const m = raw.match(/\{[\s\S]*\}/);
+  let out: Record<string, unknown> = {};
+  try { out = JSON.parse(m ? m[0] : raw); } catch { return json({ error: 'Couldn’t figure out the topic, try again' }, 502); }
+  if (out.error) return json({ error: String(out.error) }, 422);
+  const arr = (x: unknown) => (Array.isArray(x) ? x : []);
+  return json({
+    lesson: true,
+    topic: String(out.topic || 'Your board').slice(0, 60),
+    summary: arr(out.summary).slice(0, 6).map((x) => String(x).slice(0, 300)),
+    examples: arr(out.examples).slice(0, 4).map((e: any) => ({ title: String(e?.title || '').slice(0, 100), math: clean(String(e?.math || '')), why: String(e?.why || '').slice(0, 300) })),
+    practice: arr(out.practice).slice(0, 5).map((q: any) => ({ question: String(q?.question || '').slice(0, 400), math: clean(String(q?.math || '')), answer: clean(String(q?.answer || '')) })),
+  });
 }
