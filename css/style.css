@@ -1240,3 +1240,6 @@ body.drop-over #board { outline: 3px dashed var(--brand-blue); outline-offset: -
 .lesson-card .row button:hover { background: rgba(28,38,84,.11); }
 .lesson-ans { border-radius: 10px; padding: 8px 10px; background: rgba(77,142,246,.08); font-size: 13px; }
 .lesson-ans.locked { filter: blur(6px); opacity: .6; cursor: pointer; user-select: none; }
+
+.conv-pills { display: flex; gap: 6px; margin-top: 6px; }
+.conv-pills .pill-toggle { flex: 1; white-space: nowrap; }

@@ -83,9 +83,9 @@ function newBoard(opts = {}) {
     infinite: opts.infinite ?? true,
     gridSnap: opts.gridSnap ?? false,
     mathMode: opts.mathMode ?? true,
-    mathAuto: opts.mathAuto ?? true,
-    neatText: opts.neatText ?? true,
-    sketch3d: opts.sketch3d ?? true,
+    mathAuto: opts.mathAuto ?? false,
+    neatText: opts.neatText ?? false,
+    sketch3d: opts.sketch3d ?? false,
     geoMarks: opts.geoMarks ?? true,
     measure: opts.measure || { len: false, ang: false, area: false },
     cam: { x: 0, y: 0, z: 1 },
@@ -96,6 +96,11 @@ function newBoard(opts = {}) {
 
 let db = load(LS_BOARDS, null);
 if (!db || !Array.isArray(db.boards)) db = { boards: [], current: null };
+if (!prefs.convOptInV1) {
+  for (const b of db.boards) { b.mathAuto = false; b.neatText = false; b.sketch3d = false; }
+  prefs.convOptInV1 = true;
+  savePrefs();
+}
 if (!prefs.snapAutoV1) {
   // shapes now snap on lift by default (hold-to-snap was too hidden)
   for (const b of db.boards) if (b.snap === 'hold') b.snap = 'auto';
@@ -2095,7 +2100,7 @@ function closeHistoryIfOpen() {
 let sketchBurst = [];
 let sketchTimer = null;
 function noteSketch(item) {
-  if (board.sketch3d === false) return;
+  if (board.sketch3d !== true) return;
   const now = Date.now();
   if (sketchBurst.length && now - sketchBurst[sketchBurst.length - 1].t > 6000) sketchBurst = [];
   sketchBurst.push({ it: item, t: now });
@@ -2118,7 +2123,7 @@ function segOf(item) {
 }
 function detectSketch3D() {
   const items = sketchBurst.map((x) => x.it).filter((it) => board.items.includes(it));
-  if (items.length < 2 || board.sketch3d === false) return;
+  if (items.length < 2 || board.sketch3d !== true) return;
   const closed = items.filter((it) => it.t === 'shape' && it.closed);
   const segs = items.map((it) => ({ it, s: segOf(it) })).filter((x) => x.s && dist(x.s[0], x.s[1]) * cam.z > 25);
   const quads = closed.filter((it) => it.kind === 'rect' || it.kind === 'quad');
@@ -3272,6 +3277,15 @@ function buildStylePop() {
     refreshStyleUI();
   });
   $('#styleBtn').addEventListener('click', toggleStylePop);
+  document.querySelectorAll('[data-conv]').forEach((b) =>
+    b.addEventListener('click', () => {
+      const k = CONV_KEY[b.dataset.conv];
+      board[k] = board[k] !== true;
+      if (k === 'mathAuto' && board[k]) board.mathMode = true;
+      afterChange();
+      refreshStyleUI();
+      toast(`${b.textContent} ${board[k] ? 'on' : 'off'} for this board`);
+    }));
   document.querySelectorAll('[data-measure]').forEach((b) =>
     b.addEventListener('click', () => {
       const m = measureOpts();
@@ -3283,6 +3297,7 @@ function buildStylePop() {
     }));
 }
 
+const CONV_KEY = { math: 'mathAuto', text: 'neatText', sketch: 'sketch3d' };
 function refreshStyleUI() {
   // toolbar buttons mirror the current brush / shape
   $('#penTool').innerHTML = svgIcon(state.brush);
@@ -3319,6 +3334,7 @@ function refreshStyleUI() {
   }
 
   document.querySelectorAll('[data-measure]').forEach((b) => b.classList.toggle('on', !!measureOpts()[b.dataset.measure]));
+  document.querySelectorAll('[data-conv]').forEach((b) => b.classList.toggle('on', board[CONV_KEY[b.dataset.conv]] === true));
   sizeRange.value = state.size;
   opRange.value = Math.round(state.opacity * 100);
   $('#sizeOut').textContent = (+state.size).toFixed(state.size % 1 ? 1 : 0);
@@ -3696,7 +3712,7 @@ function buildBoardChips() {
 
 function openBoardDialog(target) {
   editingBoard = target;
-  const src = target || { name: '', bg: 'grid', paper: 'white', snap: 'auto', infinite: true, gridSnap: false, mathMode: true, mathAuto: true, neatText: true, sketch3d: true, geoMarks: true };
+  const src = target || { name: '', bg: 'grid', paper: 'white', snap: 'auto', infinite: true, gridSnap: false, mathMode: true, mathAuto: false, neatText: false, sketch3d: false, geoMarks: true };
   draft = { bg: src.bg, paper: src.paper };
   $('#boardDialogTitle').textContent = target ? 'Board settings' : 'New board';
   $('#boardOkBtn').textContent = target ? 'Save' : 'Create';
@@ -3705,9 +3721,9 @@ function openBoardDialog(target) {
   boardForm.infinite.checked = src.infinite;
   boardForm.gridSnap.checked = src.gridSnap;
   boardForm.mathMode.checked = !!src.mathMode;
-  boardForm.mathAuto.checked = src.mathAuto !== false;
-  boardForm.neatText.checked = src.neatText !== false;
-  boardForm.sketch3d.checked = src.sketch3d !== false;
+  boardForm.mathAuto.checked = src.mathAuto === true;
+  boardForm.neatText.checked = src.neatText === true;
+  boardForm.sketch3d.checked = src.sketch3d === true;
   boardForm.geoMarks.checked = src.geoMarks !== false;
   buildBoardChips();
   boardDialog.showModal();
@@ -4486,8 +4502,8 @@ let pendingInk = [];
 let autoTimer = null;
 let autoBusy = null; // { bounds } while the reader works
 
-const autoMathOn = () => !!board.mathMode && board.mathAuto !== false;
-const neatOn = () => board.neatText !== false;
+const autoMathOn = () => board.mathAuto === true;
+const neatOn = () => board.neatText === true;
 function queueAutoMath(item) {
   if (!autoMathOn() && !neatOn()) return;
   if (item.t !== 'ink' || isHighlighter(item)) return;
